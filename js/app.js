@@ -31,7 +31,7 @@
     owner: 'him', tab: 'today', profiles: DEFAULT_PROFILES, place: DEFAULT_PLACE,
     items: [], looks: [], forecast: [], forecastFetched: null, weatherError: null, weatherLoading: false,
     date: localDate(), mood: 'relax', seed: 1, proposal: null, manual: null, manualOpen: false,
-    category: 'all', logMode: 'worn', urls: new Map(), queue: [], moods: {}, artMode: null,
+    category: 'all', logMode: 'worn', urls: new Map(), queue: [], moods: {}, artMode: null, artMode2: null, look3d: 0, no3d: false, specs: new Map(),
     lockOwner: null, // この端末を使う人を固定するとき 'him' / 'her'
     aiStatus: 'none', aiAsked: false, aiSetting: 'auto', aiBlocked: false, aiLightFailures: 0, aiLast: null, aiStop: null, aiProgress: null, procToken: 0, prefetch: null,
   };
@@ -72,9 +72,10 @@
     }
   }
   function picHTML(item) {
-    if (item.cutoutOK && item.cutout) return `<img class="is-cut" src="${blobUrl(item, 'cutout')}" alt="" loading="lazy">`;
-    const url = blobUrl(item, 'thumb');
-    if (url) return `<img src="${url}" alt="" loading="lazy">`;
+    // きれいにした画像ができるまでは、保存ずみの画像を出しておく(できたら Pic が差しかえる)
+    if (item.cutoutOK && item.cutout) return `<img class="is-cut" data-pic="${esc(item.id)}" src="${Pic.url(item) || blobUrl(item, 'cutout')}" alt="" loading="lazy">`;
+    const url = item.photo ? Pic.url(item) || blobUrl(item, 'thumb') || blobUrl(item, 'photo') : blobUrl(item, 'thumb');
+    if (url) return `<img class="is-photo" data-pic="${esc(item.id)}" src="${url}" alt="" loading="lazy">`;
     return Figure.thumb(item, state.owner, Recommend.slotOf(item));
   }
 
@@ -84,19 +85,22 @@
     const useFabric = it.useTexture === true && ['top', 'bottom', 'dress', 'outer'].includes(cat);
     return { ...it, textureUrl: useFabric ? blobUrl(it, 'texture') : null };
   };
-  const artMode = () => state.artMode || (state.items.some((i) => i.photo) ? 'collage' : 'illust');
+  // 2D: 記録や、3Dが使えない端末で使う見せ方 / 提案は、初めは3D
+  const artMode2d = () => state.artMode || (state.items.some((i) => i.photo) ? 'collage' : 'illust');
+  const can3d = () => { if (state.webgl === undefined) { try { state.webgl = !!document.createElement('canvas').getContext('webgl2'); } catch { state.webgl = false; } } return state.webgl && !state.no3d; };
+  const artMode = () => { const m = state.artMode2 || '3d'; return m === '3d' ? (can3d() ? '3d' : artMode2d()) : m; };
 
   // aspect(幅/高さ)は、コラージュで実物の大きさの比にそろえるために使う
   function collagePiece(it) {
     const alt = esc(itemName(it));
     const slot = Recommend.slotOf(it);
-    if (it.cutoutOK && it.cutout) return { kind: 'cut', aspect: it.cutW && it.cutH ? it.cutW / it.cutH : 1, html: `<img src="${blobUrl(it, 'cutout')}" alt="${alt}">` };
-    if (it.photo) return { kind: 'rect', aspect: it.photoAspect || 0.75, html: `<img src="${blobUrl(it, 'photo')}" alt="${alt}">` };
+    if (it.cutoutOK && it.cutout) return { kind: 'cut', aspect: it.cutW && it.cutH ? it.cutW / it.cutH : 1, html: `<img data-pic="${esc(it.id)}" src="${Pic.url(it) || blobUrl(it, 'cutout')}" alt="${alt}">` };
+    if (it.photo) return { kind: 'rect', aspect: it.photoAspect || 0.75, html: `<img data-pic="${esc(it.id)}" src="${Pic.url(it) || blobUrl(it, 'photo')}" alt="${alt}">` };
     return { kind: 'draw', aspect: Figure.thumbAspect(slot, it, state.owner), html: Figure.thumb(it, state.owner, slot, { fit: true }) };
   }
 
-  function lookArt(items, { weather, umbrella, label }) {
-    if (artMode() === 'collage') {
+  function lookArt(items, { weather, umbrella, label, mode = artMode() === '3d' ? 'collage' : artMode() }) {
+    if (mode === 'collage') {
       const icon = WEATHER_ICONS[weather] ? `<svg class="collage-weather" viewBox="0 0 48 48" aria-hidden="true">${WEATHER_ICONS[weather]}</svg>` : '';
       return Collage.render(items, { piece: collagePiece, label, extra: icon });
     }
@@ -199,6 +203,7 @@
         </nav>
       </div></header>
       <main class="wrap">${view}</main>`;
+    mountStage();
   }
 
   // ---- 描画: 今日 ----
@@ -292,21 +297,120 @@
         <h2 class="section-title" style="margin:0">${esc(dateTitle)}の提案<span class="muted small" style="font-family:var(--sans);font-weight:400;margin-left:8px">体感 約${Math.round(pr.cond.feel)}℃ で計算</span></h2>
         <div class="art-switch">
           <div class="chips" role="group" aria-label="提案の見せ方">
+            ${can3d() ? `<button class="chip" data-act="art" data-id="3d" aria-pressed="${artMode() === '3d'}">3D</button>` : ''}
             <button class="chip" data-act="art" data-id="collage" aria-pressed="${artMode() === 'collage'}">写真コラージュ</button>
             <button class="chip" data-act="art" data-id="illust" aria-pressed="${artMode() === 'illust'}">イラスト</button>
           </div>
           <button class="btn" data-act="reshuffle">別の提案を見る</button>
         </div>
       </div>
-      <div class="looks">${pr.looks.map((l, i) => lookCard(l, i, w)).join('')}</div>`;
+      ${artMode() === '3d' ? stageHTML(pr.looks, w) : `<div class="looks">${pr.looks.map((l, i) => lookCard(l, i, w)).join('')}</div>`}`;
+  }
+
+  // ---- 3Dの舞台: 1案を大きく見せ、3案を切り替える ----
+  const lookNames = (look) => SLOTS.filter((s) => look.items[s.key]).map((s) => itemName(look.items[s.key])).join('、');
+  const specOf = (it) => { const row = state.specs.get(it.id); return row && it.cutoutOK && row.sig === Spec3D.sig(it) && row.spec.kind === Spec3D.kindOf(it.type) ? row : null; };
+  function stageHTML(looks, w) {
+    const idx = Math.min(state.look3d, looks.length - 1), look = looks[idx], kind = weatherKind(w), color = Figure.backdropColor(kind);
+    const tabs = looks.map((l, i) => `<button class="look-tab" data-act="look3d" data-look="${i}" aria-pressed="${i === idx}" aria-label="${esc(`No.${i + 1}: ${lookNames(l)}`)}">
+        <span class="look-tab-art" style="background:${color}">${lookArt(l.items, { weather: 'none', label: '', mode: 'collage' })}</span><span class="look-tab-no">No.${i + 1}</span></button>`).join('');
+    const worn = Object.values(look.items).filter(Boolean), real = worn.filter(specOf).length;
+    const note = real ? `${worn.length}点中${real}点は、実物の写真から作った3Dです。ほかは種類・色・柄から作った標準の形です。` : '種類・色・柄から作った標準の形です。';
+    return `<div class="stage-view">
+      <div class="stage-side">
+        <div class="stage" id="stage" style="background:${color}" data-bg="${color}">
+          <span class="look-no">No.${idx + 1}</span>
+          ${WEATHER_ICONS[kind] ? `<svg class="collage-weather" viewBox="0 0 48 48" aria-hidden="true">${WEATHER_ICONS[kind]}</svg>` : ''}
+          <p class="stage-wait" id="stage-wait" role="status">3Dを組み立てています…</p>
+          <div class="stage-turn" role="group" aria-label="見る向き">
+            ${[['front', '正面'], ['side', '斜め'], ['back', '後ろ']].map(([id, label]) => `<button class="chip" data-act="turn" data-id="${id}">${label}</button>`).join('')}
+            <button class="chip" data-act="zoom" data-id="in" aria-label="拡大">＋</button><button class="chip" data-act="zoom" data-id="out" aria-label="縮小">−</button>
+          </div>
+        </div>
+        <p class="small muted stage-note">横になぞると回ります。${note}</p>
+      </div>
+      <div class="stage-info">
+        ${looks.length > 1 ? `<div class="look-tabs" role="group" aria-label="提案を選ぶ">${tabs}</div>` : ''}
+        ${lookBody(look, idx)}
+      </div></div>`;
+  }
+
+  let viewer = null, loading3d = null;
+  const TURN = { front: 0, side: 0.75, back: Math.PI };
+  function load3d() {
+    if (window.Closet3D) return Promise.resolve();
+    loading3d = loading3d || new Promise((resolve, reject) => {
+      const el = document.createElement('script');
+      el.src = 'js/closet3d.js';
+      el.onload = resolve;
+      el.onerror = () => { loading3d = null; el.remove(); reject(new Error('3Dの部品を読み込めませんでした')); };
+      document.head.append(el);
+    });
+    return loading3d;
+  }
+  const bakeCache = {
+    get: async (key) => (await Store3D.get('bakes', key))?.data,
+    put: async (key, data) => {
+      const id = key.split('|')[1], old = (await Store3D.keys('bakes')).filter((k) => k !== key), same = old.filter((k) => k.split('|')[1] === id && k.split('|')[0] === key.split('|')[0]);
+      for (const k of same.length ? same : old.slice(0, Math.max(0, old.length - 80))) await Store3D.remove('bakes', k);
+      await Store3D.putSoft('bakes', { id: key, data });
+    },
+  };
+  function pieces3d(items) {
+    return Object.entries(items).filter(([, it]) => it).map(([slot, it]) => {
+      const row = specOf(it), cloth = !row && it.texture && it.pattern !== 'plain' && ['top', 'bottom', 'dress', 'outer'].includes(typeById[it.type]?.cat) ? it.texture : null;
+      return {
+        slot, item: it, kind: Spec3D.kindOf(it.type), spec: row?.spec || null, picture: () => Pic.square(it), texture: cloth,
+        key: row ? `|${it.id}|${row.sig}:${row.updatedAt}` : `|std|${it.type}:${it.color}:${it.pattern}:${cloth ? `${it.id}:${Spec3D.sig(it)}` : ''}`,
+      };
+    });
+  }
+  function give3dUp(err) { // 3Dが動かない端末では、コラージュに切り替えて使い続ける
+    console.warn(err);
+    viewer?.dispose();
+    viewer = null;
+    if (state.no3d) return;
+    state.no3d = true;
+    toast('この端末では3Dを表示できないため、写真で表示します');
+    render();
+  }
+  async function mountStage() {
+    const el = $('#stage');
+    if (!el) { viewer?.cancel(); if (viewer) viewer.wanted = null; return; }
+    const look = state.proposal.looks[Math.min(state.look3d, state.proposal.looks.length - 1)], owner = state.owner, pieces = pieces3d(look.items);
+    const key = [owner, el.dataset.bg, ...pieces.map((p) => p.slot + p.key)].join('/');
+    try {
+      await load3d();
+      if (!el.isConnected) return;
+      const mobile = aiEnv().mobile;
+      if (!viewer) { viewer = new Closet3D.Viewer({ mobile }); viewer.onLost = () => give3dUp(new Error('描画が止まりました')); }
+      viewer.mount(el);
+      viewer.canvas.setAttribute('aria-label', `コーデの3D: ${lookNames(look)}。左右キーで回転、+と-で拡大・縮小`);
+      if (viewer.shown === key) { viewer.cancel(); viewer.wanted = null; el.classList.add('ready'); return; }
+      if (viewer.wanted === key) return;
+      viewer.wanted = key;
+      await viewer.show(pieces, { gender: owner, size: mobile ? 512 : 768, cache: bakeCache, background: el.dataset.bg });
+      viewer.shown = key;
+      viewer.wanted = null;
+      $('#stage')?.classList.add('ready');
+    } catch (err) {
+      if (window.Closet3D && err instanceof Closet3D.Stale) return;
+      give3dUp(err);
+    }
   }
 
   function lookCard(look, idx, w) {
     const kind = weatherKind(w);
     const cond = Recommend.conditions(w, state.profiles[state.owner].adjust || 0);
-    const list = SLOTS.filter((s) => look.items[s.key]);
-    const names = list.map((s) => itemName(look.items[s.key])).join('、');
+    const names = lookNames(look);
     const art = lookArt(look.items, { weather: kind, umbrella: cond.rainy && !cond.snowy, label: `コーデ${idx + 1}: ${names}` });
+    return `<article class="look">
+      <div class="look-art" style="background:${Figure.backdropColor(kind)}">${art}<span class="look-no">No.${idx + 1}</span></div>
+      ${lookBody(look, idx)}</article>`;
+  }
+
+  function lookBody(look, idx) {
+    const cond = Recommend.conditions(weatherForDate(), state.profiles[state.owner].adjust || 0);
     const swappable = SLOTS.filter((s) => {
       if (s.key === 'dress') return !!look.items.dress;
       if (s.key === 'top' || s.key === 'bottom') return !look.items.dress;
@@ -325,9 +429,7 @@
     const addable = swappable.filter((s) => !look.items[s.key] && state.items.some((x) => Recommend.slotOf(x) === s.key));
     const adds = addable.map((s) => `<button class="chip" data-act="swap" data-look="${idx}" data-slot="${s.key}">＋ ${s.label}</button>`).join('');
     const worn = state.looks.some((l) => l.kind === 'worn' && l.date === logDate() && sameItems(l.items, look.items));
-    return `<article class="look">
-      <div class="look-art" style="background:${Figure.backdropColor(kind)}">${art}<span class="look-no">No.${idx + 1}</span></div>
-      <div class="look-body">
+    return `<div class="look-body">
         ${look.reasons.length ? `<ul class="reasons">${look.reasons.map((r) => `<li>${esc(r)}</li>`).join('')}</ul>` : ''}
         ${look.warnings.length ? `<ul class="warns">${look.warnings.map((r) => `<li>${esc(r)}</li>`).join('')}</ul>` : ''}
         ${cond.rainy ? `<ul class="warns" style="background:#e4ecf0;color:#3d5a6c"><li>${cond.snowy ? '雪の予報です。滑りにくい靴で' : '雨の予報です。傘を忘れずに'}</li></ul>` : ''}
@@ -337,7 +439,7 @@
           <button class="btn ${worn ? 'worn' : 'primary'}" data-act="wear" data-look="${idx}" ${worn ? 'disabled' : ''}>${worn ? '記録しました' : 'これを着る'}</button>
           <button class="btn" data-act="save-look" data-look="${idx}">保存</button>
         </div>
-      </div></article>`;
+      </div>`;
   }
 
   const logDate = () => (state.manual ? localDate() : state.date);
@@ -358,7 +460,7 @@
       .sort((a, b) => b.createdAt - a.createdAt);
     const { count } = wearInfo();
     const grid = list.map((it) => `<button class="item ${it.resting ? 'resting' : ''}" data-act="edit" data-id="${esc(it.id)}">
-        <div class="item-pic">${picHTML(it)}${it.resting ? '<span class="badge">お休み中</span>' : it.sample ? '<span class="badge">サンプル</span>' : ''}</div>
+        <div class="item-pic">${picHTML(it)}${it.resting ? '<span class="badge">お休み中</span>' : it.sample ? '<span class="badge">サンプル</span>' : ''}${specOf(it) ? '<span class="badge badge-3d">3D</span>' : ''}</div>
         <div class="item-text">
           <div class="item-name">${esc(itemName(it))}</div>
           <div class="item-sub"><span class="dot" style="background:${safeColor(it.color)}"></span>${esc(typeLabel(it))} ・ ${count[it.id] || 0}回</div>
@@ -371,6 +473,7 @@
           <button class="btn" data-act="add-blank">写真なしで追加</button>
         </div>
       </div>
+      <div id="make-panel">${makePanelHTML()}</div>
       <div class="chips" role="group" aria-label="種類で絞り込む">
         ${filters.map((f) => `<button class="chip" data-act="category" data-id="${f.id}" aria-pressed="${state.category === f.id}">${f.label}${f.id !== 'all' && counts[f.id] ? ` ${counts[f.id]}` : ''}</button>`).join('')}
       </div>
@@ -378,6 +481,118 @@
         <p class="muted">無地の床や壁の前に服を広げて、服だけを撮ると、きれいに切り抜けます。</p>
         ${state.items.length ? '' : '<div class="btn-row"><button class="btn" data-act="sample">サンプルの服で試す</button></div>'}</div>`}`;
   }
+
+  // ---- 服の3D化(Mac で開いたときだけ作れる) ----
+  const canMake = (it) => !!(it.photo && it.cutoutOK && it.cutout && Spec3D.kindOf(it.type));
+  const staleSpec = (it) => state.specs.has(it.id) && !specOf(it);
+  function makePanelHTML() {
+    if (!Make3D.available) return '';
+    const targets = state.items.filter((it) => canMake(it) && !specOf(it)), made = state.items.filter(specOf).length, noCut = state.items.filter((it) => it.photo && !canMake(it)).length;
+    if (Make3D.running) {
+      const now = [...Make3D.now].map(([id, step]) => `<li>${esc(byId(id) ? itemName(byId(id)) : '服')}: ${esc(step)}</li>`).join('');
+      return `<div class="make-panel"><div class="make-line"><strong role="status">服を3Dにしています(${Make3D.done}/${Make3D.total}点)</strong><button class="btn" data-act="make-stop">中止</button></div>
+        ${progressBar(Make3D.done / Make3D.total)}<ul class="small muted">${now}</ul></div>`;
+    }
+    const failed = Make3D.failed.map((f) => `<li>${esc(byId(f.id) ? itemName(byId(f.id)) : '服')}: ${esc(f.reason)}</li>`).join('');
+    const last = Make3D.total ? `<p class="small" role="status" style="margin:6px 0 0">${Make3D.made}点を3Dにしました。${esc(Make3D.message)}</p>${failed ? `<ul class="small make-failed">${failed}</ul>` : ''}` : '';
+    if (!targets.length && !made && !last && !noCut) return '';
+    return `<div class="make-panel"><div class="make-line"><div><strong>写真から3Dを作る</strong><div class="small muted">実物の写真の3D ${made}点 / まだの服 ${targets.length}点${noCut ? ` / 切り抜きが必要な服 ${noCut}点` : ''}</div></div>
+      ${targets.length ? '<button class="btn" data-act="make-open">服を選んで3Dにする</button>' : ''}</div>${last}</div>`;
+  }
+  Make3D.onChange = () => { const el = $('#make-panel'); if (el) el.innerHTML = makePanelHTML(); refreshItem3d(); };
+
+  function openMake() {
+    const list = state.items.filter((it) => canMake(it) && !specOf(it)).sort((a, b) => b.createdAt - a.createdAt);
+    sheet.innerHTML = `<div class="sheet-head"><h2 id="sheet-title">3Dにする服を選ぶ</h2><button class="close" data-act="close-sheet" aria-label="閉じる">×</button></div>
+      <div class="sheet-body"><p class="small" style="margin:0 0 6px">選んだ服の切り抜き写真を、Claude(Anthropic)に送って3Dの形を作ります。ほかの服の写真は送りません。</p>
+        <p class="small muted" style="margin:0 0 12px">1着に30秒〜1分ほどかかり、Claudeの利用枠を使います。元の写真と服の情報は変わりません。</p>
+        <div class="btn-row" style="margin-bottom:14px"><button class="btn" data-act="make-all">すべて選ぶ</button><button class="btn primary" data-act="make-start" id="make-start" disabled>服を選んでください</button></div>
+        <div class="choices">${list.map((it) => `<button class="item make-pick" data-act="make-pick" data-id="${esc(it.id)}" aria-pressed="false"><div class="item-pic">${picHTML(it)}${staleSpec(it) ? '<span class="badge">写真が変わりました</span>' : ''}</div><div class="item-text"><div class="item-name">${esc(itemName(it))}</div><div class="item-sub">${esc(typeLabel(it))}</div></div></button>`).join('')}</div></div>`;
+    if (!sheet.open) sheet.showModal();
+  }
+  function countPicks() {
+    const n = sheet.querySelectorAll('.make-pick[aria-pressed="true"]').length, b = $('#make-start');
+    b.disabled = !n;
+    b.textContent = n ? `${n}点を3Dにする` : '服を選んでください';
+  }
+  async function saveSpec(item, sig, spec) {
+    const now = (await DB.all('items')).find((x) => x.id === item.id); // 作っている間に消した・写真を変えた服には付けない
+    if (!now || Spec3D.sig(now) !== sig || Spec3D.kindOf(now.type) !== spec.kind) return false;
+    const row = { id: item.id, sig, spec, updatedAt: Date.now(), v: Spec3D.VERSION };
+    await Store3D.put('specs', row);
+    state.specs.set(item.id, row);
+    return true;
+  }
+  async function startMake(items, opts = {}) {
+    try { await load3d(); } catch (err) { toast(err.message); return; }
+    await Make3D.run(items, { ...opts, save: saveSpec });
+    toast(Make3D.made ? `${Make3D.made}点を3Dにしました` : Make3D.message || '3Dにできませんでした');
+    if (!sheet.open) render(); else refreshItem3d();
+  }
+  async function drop3d(id) {
+    state.specs.delete(id);
+    Pic.forget(id);
+    await Store3D.remove('specs', id);
+    await Store3D.remove('pics', id);
+    for (const k of await Store3D.keys('bakes')) if (k.split('|')[1] === id || k.includes(`:${id}:`)) await Store3D.remove('bakes', k);
+  }
+
+  // 編集画面の「3D」欄。登録ずみの服だけに出す
+  function item3dHTML(it) {
+    if (!it?.photo || !Spec3D.kindOf(it.type)) return '';
+    const row = specOf(it), step = Make3D.now.get(it.id), fail = !Make3D.running && Make3D.failed.find((f) => f.id === it.id);
+    const text = step ? `${step}…(30秒〜1分)` : row ? '実物の写真から作った3Dで表示します。' : staleSpec(it) ? '写真が変わったため、作り直すまでは標準の形で表示します。' : '標準の形(種類・色・柄)で表示します。';
+    const act = !Make3D.available ? '' : !canMake(it) ? '<p class="small muted" style="margin:0">3Dにするには、先に背景を切り抜いて保存してください。</p>'
+      : `<div class="btn-row"><button type="button" class="btn" data-act="make-one" ${Make3D.running ? 'disabled' : ''}>${row || staleSpec(it) ? '写真から作り直す' : 'この服を3Dにする'}</button>${row ? '<button type="button" class="btn" data-act="make-drop">標準の形に戻す</button>' : ''}</div>
+        ${row ? `<div class="btn-row fix-row"><input class="input" id="fix-note" maxlength="200" placeholder="例: 袖をもう少し太く" aria-label="3Dの直してほしい所"><button type="button" class="btn" data-act="make-fix" ${Make3D.running ? 'disabled' : ''}>直す</button></div>` : ''}
+        <p class="small muted" style="margin:0">押すと、保存ずみの切り抜き写真をClaude(Anthropic)に送ります。</p>`;
+    return `<span class="label">3D</span><p class="small" style="margin:0" role="status">${esc(text)}${fail ? ` <span class="make-failed">${esc(fail.reason)}</span>` : ''}</p>${act}`;
+  }
+  function refreshItem3d() {
+    const el = $('#item-3d');
+    if (el && draft) { const note = $('#fix-note')?.value; el.innerHTML = item3dHTML(byId(draft.id)); if (note && $('#fix-note')) $('#fix-note').value = note; }
+  }
+
+  // 3Dのデータだけの書き出しと取り込み(Mac で作って、スマホで見るため)
+  async function export3d() {
+    const mine = new Set((await DB.all('items')).map((i) => i.id)), specs = (await Store3D.all('specs')).filter((r) => mine.has(r.id));
+    if (!specs.length) { toast('まだ3Dにした服がありません'); return; }
+    saveFile({ app: 'closet-3d', version: 1, exportedAt: new Date().toISOString(), specs }, `closet-3d-${localDate()}.json`);
+    toast(`${specs.length}点の3Dデータを保存しました`);
+  }
+  async function putSpecs(list) {
+    const items = new Map((await DB.all('items')).map((i) => [i.id, i])), types = new Map([...items].map(([id, i]) => [id, i.type])), have = new Map((await Store3D.all('specs')).map((r) => [r.id, r]));
+    const n = { added: 0, older: 0, other: 0, skipped: 0 };
+    for (const raw of Array.isArray(list) ? list.slice(0, 5000) : []) {
+      const row = Spec3D.readRow(raw, types);
+      if (!row) { n.skipped++; continue; }
+      if (row.sig !== Spec3D.sig(items.get(row.id))) { n.other++; continue; }
+      const old = have.get(row.id);
+      if (old?.sig === row.sig && old.updatedAt >= row.updatedAt) { n.older++; continue; }
+      await Store3D.put('specs', row);
+      n.added++;
+    }
+    await loadSpecs();
+    return n;
+  }
+  async function import3d(file) {
+    let data;
+    try { data = JSON.parse(await file.text()); } catch { toast('ファイルを読み込めませんでした'); return; }
+    if (data?.app !== 'closet-3d' || !Array.isArray(data.specs)) { toast('3Dデータのファイルではありません'); return; }
+    const n = await putSpecs(data.specs);
+    render();
+    const rest = [n.older && `すでに入っている服 ${n.older}点`, n.other && `写真が違う服 ${n.other}点`, n.skipped && `この端末にない服など ${n.skipped}点`].filter(Boolean);
+    await tell('3Dデータを取り込みました', [`3Dにした服 ${n.added}点`, ...rest]);
+  }
+  function tell(title, lines) {
+    return new Promise((resolve) => {
+      confirmBox.innerHTML = `<p><strong>${esc(title)}</strong></p><ul class="import-result">${lines.map((l) => `<li>${esc(l)}</li>`).join('')}</ul><div class="btn-row"><button class="btn primary" type="button">閉じる</button></div>`;
+      confirmBox.querySelector('button').addEventListener('click', () => { confirmBox.close(); resolve(); });
+      confirmBox.oncancel = () => resolve();
+      confirmBox.showModal();
+    });
+  }
+  async function loadSpecs() { state.specs = new Map((await Store3D.all('specs')).map((r) => [r.id, r])); }
 
   // ---- 描画: 記録 ----
   function viewLog() {
@@ -391,7 +606,7 @@
       const mood = MOODS.find((m) => m.id === l.mood)?.label;
       const sub = [l.weather ? `${Math.round(l.weather.tMax)}/${Math.round(l.weather.tMin)}℃` : '', mood].filter(Boolean).join(' ・ ');
       return `<article class="log">
-        <div class="log-art" style="background:${Figure.backdropColor(l.weather?.kind || 'none')}">${lookArt(look, { weather: l.weather?.kind || 'none', label: names.join('、') })}</div>
+        <div class="log-art" style="background:${Figure.backdropColor(l.weather?.kind || 'none')}">${lookArt(look, { weather: l.weather?.kind || 'none', label: names.join('、'), mode: artMode2d() })}</div>
         <div><h3>${esc(fmtDate(l.date))}</h3>
           <div class="muted small">${esc(sub)}</div>
           <ul>${names.map((x) => `<li>${esc(x)}</li>`).join('')}${missing ? `<li>(削除した服 ${missing}点)</li>` : ''}</ul>
@@ -439,6 +654,10 @@
           ${state.lockOwner ? '' : '<button class="btn" data-act="backup" data-id="all">2人分を保存</button>'}
           <button class="btn" data-act="restore">ファイルから復元</button>
         </div>
+      </section>
+      <section class="card"><h2>3Dのデータ</h2>
+        <p class="small muted" style="margin:0 0 10px">服の写真からの3D化は、Macで開いたときだけできます。スマホで見るには、①スマホのバックアップをMacで復元、②Macで3Dにして「3Dデータを保存」、③そのファイルをスマホで取り込みます。服の情報や写真は変わりません。</p>
+        <div class="btn-row"><button class="btn" data-act="export-3d">3Dデータを保存</button><button class="btn" data-act="import-3d">3Dデータを取り込む</button></div>
       </section>
       ${samples ? `<section class="card"><h2>サンプルの服</h2><p class="small muted" style="margin:0 0 10px">${esc(p[o].name)}のクローゼットにサンプルが${samples}点あります。</p><button class="btn danger" data-act="remove-samples">サンプルを削除</button></section>` : `<section class="card"><h2>サンプルの服</h2><p class="small muted" style="margin:0 0 10px">操作を試すための服を、${esc(p[o].name)}のクローゼットに追加できます。あとでまとめて削除できます。</p><button class="btn" data-act="sample">サンプルを追加</button></section>`}
     </div>`;
@@ -684,6 +903,7 @@
           <div class="form-row"><span class="label">テイスト(気分との相性に使います) ${checkBadge('styles')}</span>
             <div class="chips" id="f-styles">${STYLES.map((x) => `<button type="button" class="chip" data-style="${x.id}" aria-pressed="${draft.styles.includes(x.id)}">${x.label}</button>`).join('')}</div>
           </div>
+          ${draft.isNew ? '' : `<div class="form-row item-3d" id="item-3d">${item3dHTML(byId(draft.id))}</div>`}
           <label class="check"><input type="checkbox" id="f-rain" ${draft.rainOK ? 'checked' : ''}> 雨でも使いやすい</label>
           <label class="check"><input type="checkbox" id="f-rest" ${draft.resting ? 'checked' : ''}> お休み中(洗濯・クリーニングなど。提案に出さない)</label>
           <div class="form-actions" style="margin-top:14px">
@@ -731,6 +951,9 @@
     if (!box) return;
     const cut = draft.cutoutOK && draft.cutout;
     box.innerHTML = `<img src="${draftUrl(cut ? draft.cutout : draft.thumb || draft.photo)}" alt="コラージュでの見え方">`;
+    const shown = draft, src = draft.cutout, el = box.firstElementChild;
+    el.classList.toggle('is-cut', !!cut);
+    if (draft.photo) Pic.make(draft).then((blob) => { if (blob && draft === shown && draft.cutout === src && el.isConnected) el.src = draftUrl(blob); }).catch((err) => console.warn(err));
     box.dataset.rotate = String(draft.edit?.rotate || 0);
     sheet.querySelectorAll('[data-level]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.level === (draft.cutoutLevel || 'normal'))));
     const note = $('#cut-note');
@@ -1014,7 +1237,7 @@
 
   async function removeSamples() {
     const list = state.items.filter((i) => i.sample);
-    for (const it of list) await DB.remove('items', it.id);
+    for (const it of list) { await DB.remove('items', it.id); await drop3d(it.id); }
     state.items = state.items.filter((i) => !i.sample);
     toast('サンプルを削除しました');
     afterItemsChanged();
@@ -1022,6 +1245,13 @@
   }
 
   // ---- バックアップ ----
+  function saveFile(data, name) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: 'application/json' }));
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  }
   async function backup(scope) {
     toast('バックアップを作成しています…');
     const items = (await DB.all('items')).filter((i) => scope === 'all' || i.owner === scope);
@@ -1036,13 +1266,8 @@
       copy.mask = it.mask ? await Photo.blobToDataURL(it.mask) : null;
       outItems.push(copy);
     }
-    const data = { app: 'closet', version: 1, exportedAt: new Date().toISOString(), scope, profiles: state.profiles, items: outItems, looks };
-    const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `closet-${scope === 'all' ? 'all' : scope}-${localDate()}.json`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    const ids = new Set(items.map((i) => i.id)), specs3d = (await Store3D.all('specs')).filter((r) => ids.has(r.id));
+    saveFile({ app: 'closet', version: 1, exportedAt: new Date().toISOString(), scope, profiles: state.profiles, items: outItems, looks, specs3d }, `closet-${scope === 'all' ? 'all' : scope}-${localDate()}.json`);
     toast(`${outItems.length}点をバックアップしました`);
   }
 
@@ -1110,6 +1335,7 @@
         weather: raw.weather ? { tMax: Number(raw.weather.tMax) || 0, tMin: Number(raw.weather.tMin) || 0, kind: ['sun', 'cloud', 'rain', 'snow'].includes(raw.weather.kind) ? raw.weather.kind : 'none' } : null,
       });
     }
+    await putSpecs(data.specs3d).catch((err) => console.warn(err)); // 3Dの取り込みに失敗しても、服は取り込めている
     await loadOwner();
     refreshProposal();
     render();
@@ -1152,6 +1378,7 @@
     state.items = await DB.byOwner('items', state.owner);
     state.looks = await DB.byOwner('looks', state.owner);
     for (const key of [...state.urls.keys()]) { URL.revokeObjectURL(state.urls.get(key)); state.urls.delete(key); }
+    Pic.clear();
     migratePhotos(state.owner);
   }
 
@@ -1186,6 +1413,7 @@
     await DB.setMeta('owner', owner);
     await loadOwner();
     state.seed = 1;
+    state.look3d = 0;
     refreshProposal();
     render();
   }
@@ -1237,10 +1465,45 @@
         render();
         window.scrollTo(0, 0);
         break;
-      case 'mood': state.mood = id; state.seed = 1; refreshProposal(); break;
-      case 'date': state.date = id; state.manual = null; state.seed = 1; refreshProposal(); break;
-      case 'reshuffle': state.seed += 1; refreshProposal(); break;
-      case 'art': state.artMode = id; await DB.setMeta('artMode', id); render(); break;
+      case 'mood': state.mood = id; state.seed = 1; state.look3d = 0; refreshProposal(); break;
+      case 'date': state.date = id; state.manual = null; state.seed = 1; state.look3d = 0; refreshProposal(); break;
+      case 'reshuffle': state.seed += 1; state.look3d = 0; refreshProposal(); break;
+      case 'art':
+        state.artMode2 = id;
+        await DB.setMeta('artMode2', id);
+        if (id !== '3d') state.artMode = id;
+        render();
+        break;
+      case 'look3d': state.look3d = look; render(); $(`[data-act="look3d"][data-look="${look}"]`)?.focus({ preventScroll: true }); break;
+      case 'turn': viewer?.turn(TURN[id] ?? 0); break;
+      case 'zoom': viewer?.zoom(id === 'in' ? 0.82 : 1.22); break;
+      case 'make-open': openMake(); break;
+      case 'make-pick': el.setAttribute('aria-pressed', String(el.getAttribute('aria-pressed') !== 'true')); countPicks(); break;
+      case 'make-all': sheet.querySelectorAll('.make-pick').forEach((b) => b.setAttribute('aria-pressed', 'true')); countPicks(); break;
+      case 'make-start': {
+        const list = [...sheet.querySelectorAll('.make-pick[aria-pressed="true"]')].map((b) => byId(b.dataset.id)).filter(Boolean);
+        closeSheet();
+        await startMake(list);
+        break;
+      }
+      case 'make-stop': Make3D.stop(); break;
+      case 'make-one': await startMake([byId(draft.id)]); break;
+      case 'make-fix': {
+        const note = $('#fix-note').value.trim(), it = byId(draft.id);
+        if (!note) { toast('直してほしい所を書いてください'); break; }
+        await startMake([it], { note, old: specOf(it).spec });
+        break;
+      }
+      case 'make-drop': {
+        const it = byId(draft.id);
+        if (!(await confirmDialog('この服の3Dを消して、標準の形に戻します。服の写真と情報は残ります。', '戻す'))) break;
+        state.specs.delete(it.id);
+        await Store3D.remove('specs', it.id);
+        refreshItem3d();
+        break;
+      }
+      case 'export-3d': await export3d(); break;
+      case 'import-3d': $('#file-3d').click(); break;
       case 'toggle-manual': state.manualOpen = !state.manualOpen; render(); break;
       case 'manual-kind': {
         const temp = Number($('#manual-temp').value);
@@ -1313,6 +1576,7 @@
         state.queue = q;
         await DB.remove('items', it.id);
         forgetUrl(it.id);
+        await drop3d(it.id);
         state.items = state.items.filter((x) => x.id !== it.id);
         closeSheet();
         toast('削除しました');
@@ -1378,6 +1642,11 @@
       if (state.tab !== 'closet') { state.tab = 'closet'; render(); }
       await addPhotos(files);
     }
+    if (t.id === 'file-3d') {
+      const f = t.files[0];
+      t.value = '';
+      if (f) await import3d(f);
+    }
     if (t.id === 'file-backup') {
       const f = t.files[0];
       t.value = '';
@@ -1425,6 +1694,9 @@
     if (state.lockOwner === 'him' || state.lockOwner === 'her') state.owner = state.lockOwner; else state.lockOwner = null;
     state.place = await DB.getMeta('place', DEFAULT_PLACE);
     state.artMode = await DB.getMeta('artMode', null);
+    state.artMode2 = await DB.getMeta('artMode2', null);
+    await loadSpecs();
+    await Make3D.init();
     const saved = await DB.getMeta('profiles', null);
     if (saved) state.profiles = { him: { ...DEFAULT_PROFILES.him, ...saved.him }, her: { ...DEFAULT_PROFILES.her, ...saved.her } };
     await loadOwner();

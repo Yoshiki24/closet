@@ -105,7 +105,8 @@ main.wrap { padding-top: 32px; padding-bottom: 96px; }
 .piece .swap { font-size: 12px; color: var(--sub); white-space: nowrap; }
 .pic { width: 52px; height: 52px; border-radius: 2px; background: var(--well); overflow: hidden; display: flex; align-items: center; justify-content: center; }
 .pic img { width: 100%; height: 100%; object-fit: cover; }
-.pic img.is-cut, .item-pic img.is-cut { object-fit: contain; padding: 6%; }
+.pic img.is-cut, .item-pic img.is-cut { object-fit: contain; padding: 7%; filter: drop-shadow(0 1px 1px rgba(40, 30, 20, .16)) drop-shadow(0 6px 8px rgba(40, 30, 20, .16)); }
+.pic img.is-photo, .item-pic img.is-photo { object-fit: contain; } /* 切り抜けない写真も、端を切らずに見せる */
 .thumb-svg { width: 88%; height: 88%; }
 .piece-name { line-height: 1.4; min-width: 0; overflow-wrap: anywhere; }
 .piece-name small { display: block; color: var(--sub); font-size: 12px; }
@@ -120,7 +121,7 @@ main.wrap { padding-top: 32px; padding-bottom: 96px; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(165px, 1fr)); gap: 24px 14px; margin-top: 22px; }
 .item { border: 0; border-radius: 0; background: none; overflow: hidden; padding: 0; text-align: left; display: block; width: 100%; }
 .item:hover .item-name { text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; }
-.item-pic { aspect-ratio: 4 / 5; border-radius: 2px; background: var(--well); display: flex; align-items: center; justify-content: center; position: relative; overflow: hidden; }
+.item-pic { aspect-ratio: 4 / 5; border-radius: 2px; background: radial-gradient(ellipse at 50% 42%, #f6f2e9 0, var(--well) 78%); display: flex; align-items: center; justify-content: center; position: relative; overflow: hidden; }
 .item-pic img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .item-pic .thumb-svg { width: 80%; height: 80%; }
 .item.resting .item-pic { opacity: .45; }
@@ -162,6 +163,7 @@ dialog { color: inherit; }
 .preview { display: grid; gap: 8px; align-content: start; }
 .preview-box { aspect-ratio: 1; background: var(--well); border-radius: 2px; overflow: hidden; display: flex; align-items: center; justify-content: center; }
 .preview-box img { width: 100%; height: 100%; object-fit: contain; }
+.preview-box img.is-cut { padding: 6%; }
 .preview-box.checker { background: repeating-conic-gradient(#e6e0d3 0 25%, #f5f1e8 0 50%) 0 0 / 22px 22px; }
 .cut-note { font-size: 12px; line-height: 1.5; color: var(--warn); margin: 0; }
 .cut-levels .chip { padding: 3px 10px; min-height: 30px; font-size: 13px; }
@@ -267,3 +269,44 @@ dialog { color: inherit; }
 .ai-diag { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; margin: 10px 0 0; padding-top: 10px; border-top: 1px solid var(--line); color: var(--sub); }
 .ai-diag dt { color: var(--sub); }
 .ai-diag dd { margin: 0; color: var(--ink); overflow-wrap: anywhere; }
+
+/* 3Dの提案 */
+.stage-view { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(300px, 1fr); gap: 28px; align-items: start; }
+.stage-side { position: sticky; top: 84px; }
+.stage { position: relative; isolation: isolate; overflow: hidden; border-radius: 2px; height: min(720px, calc(100dvh - 150px)); min-height: 460px; }
+.stage-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; opacity: 0; cursor: grab; transition: opacity .25s var(--ease); }
+.stage-canvas:active { cursor: grabbing; }
+.stage-canvas:focus-visible { outline-offset: -3px; }
+.stage.ready .stage-canvas { opacity: 1; }
+.stage-wait { position: absolute; inset: 0; display: grid; place-items: center; margin: 0; color: var(--sub); font-size: 14px; pointer-events: none; }
+.stage.ready .stage-wait { display: none; }
+.stage-turn { position: absolute; left: 0; right: 0; bottom: 12px; z-index: 3; display: flex; justify-content: center; gap: 6px; pointer-events: none; }
+.stage-turn .chip { pointer-events: auto; background: rgba(251, 248, 241, .9); min-height: 44px; min-width: 44px; }
+.stage-note { margin: 8px 0 0; }
+.look-tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.look-tab { border: 0; background: none; padding: 0 0 6px; border-bottom: 2px solid transparent; text-align: center; }
+.look-tab[aria-pressed="true"] { border-color: var(--accent); }
+.look-tab-art { position: relative; isolation: isolate; display: block; aspect-ratio: 13 / 15; overflow: hidden; border-radius: 2px; margin-bottom: 4px; opacity: .72; transition: opacity .15s var(--ease); }
+.look-tab:hover .look-tab-art, .look-tab[aria-pressed="true"] .look-tab-art { opacity: 1; }
+.look-tab .cp.rect img { border-width: 1px; }
+.look-tab-no { font: 600 14px var(--serif); letter-spacing: .06em; color: var(--sub); }
+.look-tab[aria-pressed="true"] .look-tab-no { color: var(--ink); }
+
+/* 服の3D化 */
+.make-panel { border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); padding: 12px 0; margin-bottom: 16px; }
+.make-panel ul { margin: 6px 0 0; padding-left: 18px; }
+.make-line { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.make-panel .progress { margin-top: 10px; }
+.make-failed { color: var(--warn); }
+.make-pick[aria-pressed="true"] .item-pic { outline: 3px solid var(--accent); outline-offset: -3px; }
+.make-pick[aria-pressed="true"] .item-pic::after { content: "✓"; position: absolute; right: 8px; top: 8px; width: 26px; height: 26px; border-radius: 50%; background: var(--accent); color: #fff; display: grid; place-items: center; font-size: 15px; }
+.badge-3d { left: auto; right: 8px; background: var(--accent); }
+.item-3d { gap: 8px; padding: 12px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.fix-row { flex-wrap: nowrap; }
+.fix-row .btn { flex: none; }
+@media (max-width: 760px) {
+  .stage-view { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .stage-side { position: static; }
+  .stage { height: min(560px, 68dvh); min-height: 400px; }
+  .look-tab-art { aspect-ratio: 1; }
+}

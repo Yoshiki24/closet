@@ -28,12 +28,27 @@
     }
   }
 
+  // 保存ずみのファイルを4MBずつ読む。new Response(blob) のまま流し読みすると、
+  // 大きいファイルで「network error」になることがある(Chrome で25回中24回。4MBずつなら0回)
+  const PART = 4e6;
+  function inParts(blob) {
+    let at = 0;
+    return new ReadableStream({
+      async pull(c) {
+        if (at >= blob.size) { c.close(); return; }
+        const part = new Uint8Array(await blob.slice(at, at + PART).arrayBuffer());
+        at += part.length;
+        c.enqueue(part);
+      },
+    }, { highWaterMark: 0 });
+  }
+
   // Transformers.js の env.customCache に渡す(Web の Cache と同じ match / put を持つ)
   const cache = {
     async match(key) {
       const v = await run('readonly', (s) => s.get(String(key)));
       if (!v) return undefined;
-      return new Response(v.blob, { headers: { 'content-type': v.type || 'application/octet-stream', 'content-length': String(v.blob.size) } });
+      return new Response(inParts(v.blob), { headers: { 'content-type': v.type || 'application/octet-stream', 'content-length': String(v.blob.size) } });
     },
     async put(key, response) {
       const blob = await response.blob();
