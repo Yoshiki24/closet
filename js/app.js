@@ -45,6 +45,22 @@
     toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2600);
   }
 
+  const storageHint = (err) => (err?.name === 'QuotaExceededError' || /quota/i.test(err?.message || '')
+    ? '端末の空き容量が足りません。不要な写真やアプリを消して空きを作ってから、もう一度お試しください。'
+    : 'もう一度お試しください。続くときは、アプリを開き直してください。');
+  // シートを開いている間はトーストが後ろに隠れるため、ダイアログで知らせる
+  async function storageFailed(err, title = err?.dbMode === 'readonly' ? 'データを読み込めませんでした' : '変更を保存できませんでした', note = '') {
+    console.warn(err);
+    if (confirmBox.open) { toast(`${title}。${storageHint(err)}`); return; }
+    await tell(title, [note, storageHint(err), sheet.open && draft ? '入力中の内容は、この画面に残しています。' : ''].filter(Boolean));
+  }
+  const guarded = (fn) => async (e) => {
+    try { await fn(e); } catch (err) {
+      if (!err?.dbMode) throw err;
+      await storageFailed(err);
+    }
+  };
+
   function confirmDialog(message, okLabel = '削除する') {
     return new Promise((resolve) => {
       confirmBox.innerHTML = `<p>${esc(message)}</p><div class="btn-row"><button class="btn" value="no" type="button">やめる</button><button class="btn primary" value="ok" type="button">${esc(okLabel)}</button></div>`;
@@ -579,7 +595,8 @@
     let data;
     try { data = JSON.parse(await file.text()); } catch { toast('ファイルを読み込めませんでした'); return; }
     if (data?.app !== 'closet-3d' || !Array.isArray(data.specs)) { toast('3Dデータのファイルではありません'); return; }
-    const n = await putSpecs(data.specs);
+    let n;
+    try { n = await putSpecs(data.specs); } catch (err) { await loadSpecs(); await storageFailed(err); return; }
     render();
     const rest = [n.older && `すでに入っている服 ${n.older}点`, n.other && `写真が違う服 ${n.other}点`, n.skipped && `この端末にない服など ${n.skipped}点`].filter(Boolean);
     await tell('3Dデータを取り込みました', [`3Dにした服 ${n.added}点`, ...rest]);
@@ -871,7 +888,7 @@
     draft = { ...item, touched: [...(item.touched || [])], unsure: [...(item.unsure || [])], edit: item.edit || { ...Photo.NO_EDIT } };
     const groups = CATEGORIES.map((c) => `<optgroup label="${c.label}">${TYPES.filter((t) => t.cat === c.id).map((t) => `<option value="${t.id}" ${draft.type === t.id ? 'selected' : ''}>${t.label}</option>`).join('')}</optgroup>`).join('');
     const remaining = state.queue.length;
-    sheet.innerHTML = `<div class="sheet-head"><h2 id="sheet-title">${draft.isNew ? '服を登録' : '服を編集'}${remaining ? `(あと${remaining}枚)` : ''}</h2><button class="close" data-act="close-sheet" aria-label="閉じる">×</button></div>
+    sheet.innerHTML = `<div class="sheet-head"><h2 id="sheet-title">${draft.isNew ? '服を登録' : '服を編集'}${remaining ? `(あと${remaining}枚)` : ''}<span class="muted small" style="font-family:var(--sans);font-weight:400;margin-left:8px">${esc(state.profiles[draft.owner].name)}の分</span></h2><button class="close" data-act="close-sheet" aria-label="閉じる">×</button></div>
       <form class="sheet-body item-form" id="item-form">
         ${draft.notice ? `<p class="ai-note" id="ai-note" role="status">${draft.notice.rotated ? '向きを直しました <button type="button" class="linklike" data-act="undo-rotate">元に戻す</button>。' : ''}${esc(draft.notice.text || '')}</p>` : ''}
         <div class="preview">
@@ -1142,17 +1159,23 @@
   async function addPhotos(files) {
     const list = [...files].filter((f) => f.type.startsWith('image/') || !f.type);
     if (!list.length) return;
+    const token = ++state.procToken, owner = state.owner;
+    const active = () => token === state.procToken && owner === state.owner; // 閉じた、または人を切り替えたら false
     await refreshAiStatus();
+    if (!active()) return;
     if (state.aiStatus === 'none' && !state.aiAsked) {
       state.aiAsked = true;
-      if ((await askPrepare()) === 'prepare') {
+      const answer = await askPrepare();
+      if (!active()) return;
+      if (answer === 'prepare') {
         try {
           showProgress('AIを準備しています 0%', 0);
-          await prepareAi((r) => showProgress(`AIを準備しています ${Math.round(r * 100)}%`, r));
+          await prepareAi((r) => { if (active()) showProgress(`AIを準備しています ${Math.round(r * 100)}%`, r); });
         } catch (err) {
           console.warn(err);
-          state.aiStatus = 'failed';
+          if (active()) state.aiStatus = 'failed';
         }
+        if (!active()) return;
       }
     }
     state.queue = list.slice(1);
@@ -1218,7 +1241,7 @@
 
   // ---- サンプル ----
   async function addSamples() {
-    const now = Date.now();
+    const now = Date.now(), list = [];
     let i = 0;
     for (const [type, name, color, pattern] of Samples[state.owner]) {
       const t = typeById[type];
@@ -1227,9 +1250,10 @@
         pattern: pattern || t.pattern || 'plain', warmth: t.warmth, styles: [...t.styles], rainOK: !!t.rainOK, resting: false,
         photo: null, thumb: null, sample: true,
       };
-      await DB.put('items', item);
-      state.items.push(item);
+      list.push(item);
     }
+    await DB.putAll({ items: list });
+    state.items.push(...list);
     toast('サンプルの服を追加しました');
     state.tab = 'today';
     refreshProposal();
@@ -1237,8 +1261,9 @@
 
   async function removeSamples() {
     const list = state.items.filter((i) => i.sample);
-    for (const it of list) { await DB.remove('items', it.id); await drop3d(it.id); }
+    await DB.removeAll('items', list.map((it) => it.id));
     state.items = state.items.filter((i) => !i.sample);
+    for (const it of list) await drop3d(it.id);
     toast('サンプルを削除しました');
     afterItemsChanged();
     render();
@@ -1297,49 +1322,79 @@
 
   const pngOnly = (url) => (/^data:image\/png;base64,/.test(url || '') ? Photo.dataURLToBlob(url) : null);
 
+  const IMAGES = ['photo', 'thumb', 'cutout', 'texture', 'mask'];
+  const IMAGE_INFO = [...IMAGES, 'cutoutOK', 'cutoutLevel', 'cutW', 'cutH', 'photoAspect', 'analyzed', 'useTexture', 'edit', 'ai'];
+
+  // バックアップの画像を読む。入っているのに読めない画像が1つでもあれば null
+  async function readImages(raw) {
+    const out = {};
+    for (const f of IMAGES) {
+      out[f] = null;
+      if (!raw[f]) continue;
+      try { out[f] = await (f === 'mask' ? pngOnly(raw[f]) : Photo.dataURLToBlob(raw[f])); } catch (err) { console.warn(err); }
+      if (!out[f]?.size) return null;
+    }
+    return out;
+  }
+
   async function restore(file) {
     let data;
     try { data = JSON.parse(await file.text()); } catch { toast('ファイルを読み込めませんでした'); return; }
     if (data?.app !== 'closet' || !Array.isArray(data.items)) { toast('このアプリのバックアップではありません'); return; }
     const ok = await confirmDialog(describeBackup(data), '取り込む');
     if (!ok) return;
-    const existing = new Set((await DB.all('items')).map((i) => i.id));
-    const result = { him: { added: 0, updated: 0, looks: 0 }, her: { added: 0, updated: 0, looks: 0 }, skipped: 0 };
+    const result = { him: { added: 0, updated: 0, looks: 0 }, her: { added: 0, updated: 0, looks: 0 }, skipped: 0, noPhoto: 0, kept: 0, skippedLooks: 0 };
+    const read = [], items = [], looks = [];
     for (const raw of data.items) {
-      if (!OWNER_OK(raw.owner) || !typeById[raw.type] || typeof raw.id !== 'string') { result.skipped++; continue; }
-      result[raw.owner][existing.has(raw.id) ? 'updated' : 'added']++;
-      await DB.put('items', {
-        id: raw.id, owner: raw.owner, createdAt: Number(raw.createdAt) || Date.now(), type: raw.type,
-        name: String(raw.name || '').slice(0, 40), color: safeColor(raw.color), colorName: nearestColorName(safeColor(raw.color)),
-        pattern: PATTERNS.some((p) => p.id === raw.pattern) ? raw.pattern : 'plain',
-        warmth: Math.min(5, Math.max(0, Number(raw.warmth) || 0)),
-        styles: Array.isArray(raw.styles) ? raw.styles.filter((s) => STYLES.some((x) => x.id === s)) : [],
-        rainOK: !!raw.rainOK, resting: !!raw.resting, sample: !!raw.sample,
-        photo: await Photo.dataURLToBlob(raw.photo), thumb: await Photo.dataURLToBlob(raw.thumb),
-        cutout: await Photo.dataURLToBlob(raw.cutout), texture: await Photo.dataURLToBlob(raw.texture),
-        cutoutOK: !!raw.cutoutOK, cutoutLevel: CUT_LEVELS.includes(raw.cutoutLevel) ? raw.cutoutLevel : 'normal',
-        cutW: Number(raw.cutW) || 0, cutH: Number(raw.cutH) || 0, photoAspect: Number(raw.photoAspect) > 0.1 && Number(raw.photoAspect) < 10 ? Number(raw.photoAspect) : 0, analyzed: raw.analyzed ? 1 : 0, useTexture: raw.useTexture === true,
-        edit: safeEdit(raw.edit), mask: await pngOnly(raw.mask), ai: safeAi(raw.ai),
-        touched: Array.isArray(raw.touched) ? raw.touched.filter((f) => TOUCH_FIELDS.includes(f)) : [],
-      });
-      forgetUrl(raw.id);
+      if (!OWNER_OK(raw?.owner) || !typeById[raw.type] || typeof raw.id !== 'string') { result.skipped++; continue; }
+      try {
+        const images = await readImages(raw);
+        read.push({ readable: !!images, item: {
+          id: raw.id, owner: raw.owner, createdAt: Number(raw.createdAt) || Date.now(), type: raw.type,
+          name: String(raw.name || '').slice(0, 40), color: safeColor(raw.color), colorName: nearestColorName(safeColor(raw.color)),
+          pattern: PATTERNS.some((p) => p.id === raw.pattern) ? raw.pattern : 'plain',
+          warmth: Math.min(5, Math.max(0, Number(raw.warmth) || 0)),
+          styles: Array.isArray(raw.styles) ? raw.styles.filter((s) => STYLES.some((x) => x.id === s)) : [],
+          rainOK: !!raw.rainOK, resting: !!raw.resting, sample: !!raw.sample,
+          ...images,
+          cutoutOK: !!raw.cutoutOK, cutoutLevel: CUT_LEVELS.includes(raw.cutoutLevel) ? raw.cutoutLevel : 'normal',
+          cutW: Number(raw.cutW) || 0, cutH: Number(raw.cutH) || 0, photoAspect: Number(raw.photoAspect) > 0.1 && Number(raw.photoAspect) < 10 ? Number(raw.photoAspect) : 0, analyzed: raw.analyzed ? 1 : 0, useTexture: raw.useTexture === true,
+          edit: safeEdit(raw.edit), ai: safeAi(raw.ai),
+          touched: Array.isArray(raw.touched) ? raw.touched.filter((f) => TOUCH_FIELDS.includes(f)) : [],
+        } });
+      } catch (err) { console.warn(err); result.skipped++; }
     }
     for (const raw of Array.isArray(data.looks) ? data.looks : []) {
-      if (!OWNER_OK(raw.owner) || typeof raw.id !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(raw.date) || typeof raw.items !== 'object' || !raw.items) continue;
+      if (!OWNER_OK(raw?.owner) || typeof raw.id !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(raw.date) || typeof raw.items !== 'object' || !raw.items) { result.skippedLooks++; continue; }
       const kind = raw.kind === 'saved' ? 'saved' : 'worn';
       result[raw.owner].looks++;
-      await DB.put('looks', {
+      looks.push({
         id: raw.id, owner: raw.owner, kind, date: raw.date, createdAt: Number(raw.createdAt) || Date.now(),
         mood: MOODS.some((m) => m.id === raw.mood) ? raw.mood : null,
         items: Object.fromEntries(Object.entries(raw.items).filter(([k, v]) => SLOTS.some((s) => s.key === k) && typeof v === 'string')),
         weather: raw.weather ? { tMax: Number(raw.weather.tMax) || 0, tMin: Number(raw.weather.tMin) || 0, kind: ['sun', 'cloud', 'rain', 'snow'].includes(raw.weather.kind) ? raw.weather.kind : 'none' } : null,
       });
     }
+    try {
+      const existing = new Map((await DB.all('items')).map((i) => [i.id, i]));
+      for (const { item, readable } of read) {
+        const old = existing.get(item.id);
+        if (!readable && !old) { result.noPhoto++; continue; }
+        if (!readable) { for (const f of IMAGE_INFO) item[f] = old[f]; result.kept++; }
+        result[item.owner][old ? 'updated' : 'added']++;
+        items.push(item);
+      }
+      await DB.putAll({ items, looks });
+    } catch (err) {
+      await storageFailed(err, '取り込めませんでした', '服と記録は、取り込む前のまま変わっていません。');
+      return;
+    }
     await putSpecs(data.specs3d).catch((err) => console.warn(err)); // 3Dの取り込みに失敗しても、服は取り込めている
-    await loadOwner();
-    refreshProposal();
-    render();
-    await showImportResult(result);
+    try {
+      await loadOwner();
+      refreshProposal();
+      render();
+    } finally { await showImportResult(result); }
   }
 
   // 取り込む前の確認: だれの分か、いつ保存したか、何点あるか
@@ -1365,7 +1420,8 @@
         return `<li>${esc(state.profiles[o].name)}: ${parts.join('・')}</li>`;
       };
       const lines = ['him', 'her'].map(line).filter(Boolean).join('') || '<li>取り込める服はありませんでした</li>';
-      confirmBox.innerHTML = `<p><strong>取り込みました</strong></p><ul class="import-result">${lines}${r.skipped ? `<li class="muted">読み込めなかった服 ${r.skipped}点</li>` : ''}</ul>
+      const notes = [[r.skipped, '読み込めなかった服', '点'], [r.noPhoto, '画像が壊れていて、取り込まなかった服', '点'], [r.kept, '画像が壊れていて、今の写真を残した服', '点'], [r.skippedLooks, '読み込めなかった記録', '件']];
+      confirmBox.innerHTML = `<p><strong>取り込みました</strong></p><ul class="import-result">${lines}${notes.map(([n, text, unit]) => (n ? `<li class="muted">${text} ${n}${unit}</li>` : '')).join('')}</ul>
         <div class="btn-row"><button class="btn primary" type="button">閉じる</button></div>`;
       confirmBox.querySelector('button').addEventListener('click', () => { confirmBox.close(); resolve(); });
       confirmBox.oncancel = () => resolve();
@@ -1375,11 +1431,13 @@
 
   // ---- 切り替え ----
   async function loadOwner() {
-    state.items = await DB.byOwner('items', state.owner);
-    state.looks = await DB.byOwner('looks', state.owner);
+    const owner = state.owner, items = await DB.byOwner('items', owner), looks = await DB.byOwner('looks', owner);
+    if (owner !== state.owner) return;
+    state.items = items;
+    state.looks = looks;
     for (const key of [...state.urls.keys()]) { URL.revokeObjectURL(state.urls.get(key)); state.urls.delete(key); }
     Pic.clear();
-    migratePhotos(state.owner);
+    migratePhotos(owner).catch((err) => { console.warn(err); toast(`切り抜きを保存できませんでした。${storageHint(err)}`); });
   }
 
   // 以前の版で登録した写真から、切り抜きと生地を作る(色は変えない)
@@ -1405,21 +1463,48 @@
 
   async function switchOwner(owner) {
     if (owner === state.owner || (state.lockOwner && owner !== state.lockOwner)) return;
-    state.moods[state.owner] = state.mood;
+    const prev = state.owner;
+    state.moods[prev] = state.mood;
     // 処理中・入力中の写真は、元の人の分として扱わない
     if (sheet.open) closeSheet(); else { state.procToken++; state.prefetch = null; state.queue = []; }
     state.owner = owner;
     state.mood = state.moods[owner] || 'relax';
-    await DB.setMeta('owner', owner);
-    await loadOwner();
+    try {
+      await DB.setMeta('owner', owner);
+      await loadOwner();
+    } catch (err) {
+      if (state.owner === owner) { state.owner = prev; state.mood = state.moods[prev]; }
+      throw err;
+    }
     state.seed = 1;
     state.look3d = 0;
     refreshProposal();
     render();
   }
 
+  // 固定の変更: 前の固定を外す → 人を切り替える → 新しい固定を保存する。失敗したら前の状態に戻す
+  async function changeLock(lock) {
+    if (state.locking) return;
+    state.locking = true;
+    const before = state.lockOwner;
+    state.lockOwner = null;
+    try {
+      if (lock) await switchOwner(lock);
+      if (lock && state.owner !== lock) throw new Error('人を切り替えられませんでした');
+      await DB.setMeta('lockOwner', lock);
+      state.lockOwner = lock;
+      toast(lock ? `この端末を${state.profiles[lock].name}専用にしました` : '切り替えて使えるようにしました');
+      render();
+    } catch (err) {
+      if (before) await switchOwner(before).catch((e) => console.warn(e));
+      state.lockOwner = before === state.owner ? before : null;
+      render();
+      await storageFailed(err);
+    } finally { state.locking = false; }
+  }
+
   // ---- イベント ----
-  document.addEventListener('click', async (e) => {
+  document.addEventListener('click', guarded(async (e) => {
     if (e.target === sheet) { closeSheet(); return; }
     const el = e.target.closest('[data-act], [data-color], [data-pattern], [data-style], [data-level], [data-cand]');
     if (!el) return;
@@ -1450,16 +1535,8 @@
     const { act, id } = el.dataset;
     const look = Number(el.dataset.look);
     switch (act) {
-      case 'owner': await switchOwner(id); break;
-      case 'lock': {
-        const lock = id === 'him' || id === 'her' ? id : null;
-        if (lock && lock !== state.owner) await switchOwner(lock);
-        state.lockOwner = lock;
-        await DB.setMeta('lockOwner', lock);
-        toast(lock ? `この端末を${state.profiles[lock].name}専用にしました` : '切り替えて使えるようにしました');
-        render();
-        break;
-      }
+      case 'owner': if (!state.locking) await switchOwner(id); break;
+      case 'lock': await changeLock(id === 'him' || id === 'her' ? id : null); break;
       case 'tab':
         state.tab = id;
         render();
@@ -1598,7 +1675,7 @@
       case 'restore': $('#file-backup').click(); break;
       case 'pick-place': await setPlace(JSON.parse(el.dataset.place)); break;
     }
-  });
+  }));
 
   function applyManual(temp, kind) {
     const rain = kind === 'rain' || kind === 'snow';
@@ -1611,8 +1688,8 @@
   }
 
   async function setPlace(place) {
-    state.place = place;
     await DB.setMeta('place', place);
+    state.place = place;
     state.forecast = [];
     state.date = localDate();
     toast(`${place.name}の天気を使います`);
@@ -1630,7 +1707,7 @@
     if (t.id === 'adjust') $('#adjust-text').textContent = adjustText(Number(t.value));
   });
 
-  document.addEventListener('change', async (e) => {
+  document.addEventListener('change', guarded(async (e) => {
     const t = e.target;
     if (t.id === 'f-type') { onTypeChange(t.value); touch('type'); sheet.querySelectorAll('.cand').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.cand === t.value))); }
     if (t.id === 'f-rain') { draft.rainOK = t.checked; touch('rainOK'); }
@@ -1663,9 +1740,9 @@
       await DB.setMeta('profiles', state.profiles);
       render();
     }
-  });
+  }));
 
-  document.addEventListener('submit', async (e) => {
+  document.addEventListener('submit', guarded(async (e) => {
     e.preventDefault();
     if (e.target.id === 'item-form') {
       await saveDraft();
@@ -1683,7 +1760,7 @@
         box.innerHTML = '<p class="small" style="color:var(--warn)">検索できませんでした。通信を確認してください。</p>';
       }
     }
-  });
+  }));
 
   sheet.addEventListener('cancel', (e) => { e.preventDefault(); closeSheet(); });
 
