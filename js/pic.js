@@ -131,7 +131,8 @@
 
   const isCut = (item) => !!(item.cutoutOK && item.cutout);
   const sigOf = (item) => `${V}:${isCut(item) ? 'c' : 'p'}:${Spec3D.sig(item)}`;
-  const make = (item) => (isCut(item) ? cutPic(item) : wholePic(item));
+  // 保存ずみの画像があれば写真の部品は要らないので、作るときに読み込む
+  const make = async (item) => { await Lazy.load('Photo'); return isCut(item) ? cutPic(item) : wholePic(item); };
 
   function keep(item, sig, blob) {
     const old = ready.get(item.id);
@@ -177,6 +178,7 @@
   async function square(item, size = 1000, fill = null) {
     const row = await ensure(item);
     if (!row?.cut) throw new Error('切り抜いた画像がありません');
+    await Lazy.load('Photo');
     const img = await Photo.load(row.blob), S = Math.max(img.naturalWidth, img.naturalHeight) / 0.92, k = size / S, c = document.createElement('canvas');
     c.width = c.height = size;
     const x = c.getContext('2d', { willReadFrequently: true });

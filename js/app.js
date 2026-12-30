@@ -11,6 +11,7 @@
   const WEEK = ['日', '月', '火', '水', '木', '金', '土'];
   const fmtDate = (iso) => { const d = new Date(`${iso}T00:00:00`); return `${d.getMonth() + 1}/${d.getDate()}(${WEEK[d.getDay()]})`; };
 
+  const NO_EDIT = { rotate: 0, flip: false, crop: null };
   const DEFAULT_PLACE = { name: '山口市', admin: '山口県', lat: 34.18333, lon: 131.46667 };
   const DEFAULT_PROFILES = {
     him: { name: '男性', adjust: 0 },
@@ -54,8 +55,14 @@
     if (confirmBox.open) { toast(`${title}。${storageHint(err)}`); return; }
     await tell(title, [note, storageHint(err), sheet.open && draft ? '入力中の内容は、この画面に残しています。' : ''].filter(Boolean));
   }
+  // 使うときに読み込む部品(Lazy)を読み込めなかったとき
+  async function loadFailed(err) {
+    console.warn(err);
+    if (sheet.open && !confirmBox.open) await tell('読み込めませんでした', [err.message]); else toast(err.message);
+  }
   const guarded = (fn) => async (e) => {
     try { await fn(e); } catch (err) {
+      if (err?.code === 'load') { await loadFailed(err); return; }
       if (!err?.dbMode) throw err;
       await storageFailed(err);
     }
@@ -351,19 +358,8 @@
       </div></div>`;
   }
 
-  let viewer = null, loading3d = null;
+  let viewer = null;
   const TURN = { front: 0, side: 0.75, back: Math.PI };
-  function load3d() {
-    if (window.Closet3D) return Promise.resolve();
-    loading3d = loading3d || new Promise((resolve, reject) => {
-      const el = document.createElement('script');
-      el.src = 'js/closet3d.js';
-      el.onload = resolve;
-      el.onerror = () => { loading3d = null; el.remove(); reject(new Error('3Dの部品を読み込めませんでした')); };
-      document.head.append(el);
-    });
-    return loading3d;
-  }
   const bakeCache = {
     get: async (key) => (await Store3D.get('bakes', key))?.data,
     put: async (key, data) => {
@@ -386,6 +382,13 @@
     viewer?.dispose();
     viewer = null;
     if (state.no3d) return;
+    if (err?.code === 'load') { // 圏外などで部品がないだけなら、「3D」を押して試し直せるようにする
+      if (artMode() !== '3d') return;
+      state.artMode2 = artMode2d();
+      toast('3Dの部品を読み込めないため、写真で表示します');
+      render();
+      return;
+    }
     state.no3d = true;
     toast('この端末では3Dを表示できないため、写真で表示します');
     render();
@@ -396,7 +399,7 @@
     const look = state.proposal.looks[Math.min(state.look3d, state.proposal.looks.length - 1)], owner = state.owner, pieces = pieces3d(look.items);
     const key = [owner, el.dataset.bg, ...pieces.map((p) => p.slot + p.key)].join('/');
     try {
-      await load3d();
+      await Lazy.load('Closet3D');
       if (!el.isConnected) return;
       const mobile = aiEnv().mobile;
       if (!viewer) { viewer = new Closet3D.Viewer({ mobile }); viewer.onLost = () => give3dUp(new Error('描画が止まりました')); }
@@ -499,9 +502,18 @@
   }
 
   // ---- 服の3D化(Mac で開いたときだけ作れる) ----
+  const MAKE_OFF = { available: false, running: false, total: 0, done: 0, made: 0, failed: [], now: new Map(), message: '' };
+  const maker = () => window.Make3D || MAKE_OFF;
+  async function initMake() {
+    if (!['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)) return; // ほかの開き方では作れないので、部品も読み込まない
+    try { await Lazy.load('Make3D'); } catch (err) { console.warn(err); return; }
+    Make3D.onChange = () => { const el = $('#make-panel'); if (el) el.innerHTML = makePanelHTML(); refreshItem3d(); };
+    await Make3D.init();
+  }
   const canMake = (it) => !!(it.photo && it.cutoutOK && it.cutout && Spec3D.kindOf(it.type));
   const staleSpec = (it) => state.specs.has(it.id) && !specOf(it);
   function makePanelHTML() {
+    const Make3D = maker();
     if (!Make3D.available) return '';
     const targets = state.items.filter((it) => canMake(it) && !specOf(it)), made = state.items.filter(specOf).length, noCut = state.items.filter((it) => it.photo && !canMake(it)).length;
     if (Make3D.running) {
@@ -515,7 +527,6 @@
     return `<div class="make-panel"><div class="make-line"><div><strong>写真から3Dを作る</strong><div class="small muted">実物の写真の3D ${made}点 / まだの服 ${targets.length}点${noCut ? ` / 切り抜きが必要な服 ${noCut}点` : ''}</div></div>
       ${targets.length ? '<button class="btn" data-act="make-open">服を選んで3Dにする</button>' : ''}</div>${last}</div>`;
   }
-  Make3D.onChange = () => { const el = $('#make-panel'); if (el) el.innerHTML = makePanelHTML(); refreshItem3d(); };
 
   function openMake() {
     const list = state.items.filter((it) => canMake(it) && !specOf(it)).sort((a, b) => b.createdAt - a.createdAt);
@@ -540,7 +551,7 @@
     return true;
   }
   async function startMake(items, opts = {}) {
-    try { await load3d(); } catch (err) { toast(err.message); return; }
+    try { await Lazy.load('Closet3D'); } catch (err) { toast(err.message); return; }
     await Make3D.run(items, { ...opts, save: saveSpec });
     toast(Make3D.made ? `${Make3D.made}点を3Dにしました` : Make3D.message || '3Dにできませんでした');
     if (!sheet.open) render(); else refreshItem3d();
@@ -556,7 +567,7 @@
   // 編集画面の「3D」欄。登録ずみの服だけに出す
   function item3dHTML(it) {
     if (!it?.photo || !Spec3D.kindOf(it.type)) return '';
-    const row = specOf(it), step = Make3D.now.get(it.id), fail = !Make3D.running && Make3D.failed.find((f) => f.id === it.id);
+    const Make3D = maker(), row = specOf(it), step = Make3D.now.get(it.id), fail = !Make3D.running && Make3D.failed.find((f) => f.id === it.id);
     const text = step ? `${step}…(30秒〜1分)` : row ? '実物の写真から作った3Dで表示します。' : staleSpec(it) ? '写真が変わったため、作り直すまでは標準の形で表示します。' : '標準の形(種類・色・柄)で表示します。';
     const act = !Make3D.available ? '' : !canMake(it) ? '<p class="small muted" style="margin:0">3Dにするには、先に背景を切り抜いて保存してください。</p>'
       : `<div class="btn-row"><button type="button" class="btn" data-act="make-one" ${Make3D.running ? 'disabled' : ''}>${row || staleSpec(it) ? '写真から作り直す' : 'この服を3Dにする'}</button>${row ? '<button type="button" class="btn" data-act="make-drop">標準の形に戻す</button>' : ''}</div>
@@ -733,7 +744,7 @@
       cutout: fromPhoto?.cutout || null, cutoutOK: !!fromPhoto?.cutoutOK, cutoutLevel: fromPhoto?.cutoutLevel || 'normal',
       cutW: fromPhoto?.cutW || 0, cutH: fromPhoto?.cutH || 0, texture: fromPhoto?.texture || null,
       analyzed: fromPhoto?.analyzed || 0, useTexture: false,
-      edit: fromPhoto?.edit || { ...Photo.NO_EDIT }, mask: fromPhoto?.mask || null, ai: fromPhoto?.ai || null, touched: [],
+      edit: fromPhoto?.edit || { ...NO_EDIT }, mask: fromPhoto?.mask || null, ai: fromPhoto?.ai || null, touched: [],
     };
   }
 
@@ -741,20 +752,22 @@
 
   // 写真1枚を処理する。AIが準備済みならAI、だめなら自作の切り抜き
   async function processPhoto(file, onStep = () => {}) {
+    await Lazy.load('Photo');
     const photo = await Photo.normalize(file);
     if (state.aiStatus === 'ready') {
       const mode = Ai.mode;
       let step = 0;
       const mark = () => { try { localStorage.setItem(INFLIGHT, JSON.stringify({ step, mode, at: Date.now() })); } catch {} };
-      mark();
       try {
+        await Promise.all([Lazy.load('AiMap'), Ai.load()]);
+        mark();
         const t0 = performance.now();
         const r = await Ai.analyze(photo, (s, label) => { step = s; mark(); onStep(s, label); });
         localStorage.removeItem(INFLIGHT);
         state.aiLast = { device: r.device, mode: r.mode, ms: Math.round(performance.now() - t0) };
         try { localStorage.setItem(LAST_RUN, JSON.stringify(state.aiLast)); } catch {}
         if (mode === 'light' && state.aiLightFailures) { state.aiLightFailures = 0; DB.setMeta('aiLightFailures', 0); }
-        const edit = { ...Photo.NO_EDIT, rotate: r.rotate };
+        const edit = { ...NO_EDIT, rotate: r.rotate };
         const composed = await Photo.compose(photo, { edit, mask: r.mask });
         const values = AiMap.toFormValues(r.ranks);
         return {
@@ -885,7 +898,7 @@
 
   function openItemForm(item) {
     clearDraftUrls();
-    draft = { ...item, touched: [...(item.touched || [])], unsure: [...(item.unsure || [])], edit: item.edit || { ...Photo.NO_EDIT } };
+    draft = { ...item, touched: [...(item.touched || [])], unsure: [...(item.unsure || [])], edit: item.edit || { ...NO_EDIT } };
     const groups = CATEGORIES.map((c) => `<optgroup label="${c.label}">${TYPES.filter((t) => t.cat === c.id).map((t) => `<option value="${t.id}" ${draft.type === t.id ? 'selected' : ''}>${t.label}</option>`).join('')}</optgroup>`).join('');
     const remaining = state.queue.length;
     sheet.innerHTML = `<div class="sheet-head"><h2 id="sheet-title">${draft.isNew ? '服を登録' : '服を編集'}${remaining ? `(あと${remaining}枚)` : ''}<span class="muted small" style="font-family:var(--sans);font-weight:400;margin-left:8px">${esc(state.profiles[draft.owner].name)}の分</span></h2><button class="close" data-act="close-sheet" aria-label="閉じる">×</button></div>
@@ -985,6 +998,8 @@
     if (!draft?.photo) return;
     if (level === 'ai') return redoWithAi();
     const id = draft.id;
+    await Lazy.load('Photo');
+    if (draft?.id !== id) return;
     const result = await Photo.reanalyze(draft.photo, level, draft.edit);
     if (draft?.id !== id) return;
     const { color, ...rest } = result;
@@ -1001,10 +1016,12 @@
     if (!note.isConnected) $('#item-form').prepend(note);
     note.textContent = 'AIで処理しています…';
     try {
+      await Promise.all([Lazy.load('Photo'), Lazy.load('AiMap'), Ai.load()]);
+      if (draft?.id !== id) return;
       const r = await Ai.analyze(draft.photo, (step, label) => { note.textContent = `${step}/3 ${label}`; });
       if (draft?.id !== id) return;
       const untouched = !draft.edit || (draft.edit.rotate === 0 && !draft.edit.flip && !draft.edit.crop);
-      const edit = untouched ? { ...Photo.NO_EDIT, rotate: r.rotate } : draft.edit;
+      const edit = untouched ? { ...NO_EDIT, rotate: r.rotate } : draft.edit;
       const { color, ...composed } = await Photo.compose(draft.photo, { edit, mask: r.mask });
       Object.assign(draft, composed, { mask: r.mask, edit, cutoutLevel: 'ai', analyzed: 1 });
       const values = AiMap.toFormValues(r.ranks);
@@ -1017,6 +1034,7 @@
       draft.notice = { rotated: untouched && r.rotate !== 0, text: 'AIで切り抜きました' };
     } catch (err) {
       console.warn(err);
+      if (draft?.id !== id) return;
       draft.notice = { text: 'AIが使えないため、切り抜きは変えていません' };
     }
     openItemForm(draft);
@@ -1026,6 +1044,8 @@
   async function editImage() {
     if (!draft?.photo) return;
     const id = draft.id;
+    await Lazy.load('Editor');
+    if (draft?.id !== id) return;
     const r = await Editor.open({ photo: draft.photo, edit: draft.edit, mask: draft.mask });
     if (!r || draft?.id !== id) return;
     const { color, ...composed } = await Photo.compose(draft.photo, { edit: r.edit, mask: r.mask });
@@ -1035,6 +1055,8 @@
     // 登録済みの服は、以前の版で手で変えた記録がないことがあるため、種類などは変えない
     if (state.aiStatus === 'ready' && draft.isNew && !draft.touched.includes('type')) {
       try {
+        await Promise.all([Lazy.load('AiMap'), Ai.load()]);
+        if (draft?.id !== id) return;
         const img = await Photo.transform(draft.photo, r.edit, 1000);
         const ranks = await Ai.classify(await Photo.toBlob(img, 'image/jpeg', 0.9));
         if (draft?.id !== id) return;
@@ -1151,6 +1173,7 @@
     } catch (err) {
       console.warn(err);
       if (token !== state.procToken) return;
+      if (err?.code === 'load') { closeSheet(); toast(err.message); return; } // 部品がないので、残りの写真も処理できない
       toast('この写真は読み込めませんでした');
       await nextQueuedOrClose();
     }
@@ -1241,6 +1264,16 @@
 
   // ---- サンプル ----
   async function addSamples() {
+    if (state.addingSamples) return; // 読み込みを待つ間に二重に押しても1回だけ追加する
+    state.addingSamples = true;
+    const owner = state.owner;
+    try {
+      await Lazy.load('Samples');
+      if (owner === state.owner) await addSamplesOnce();
+    } finally { state.addingSamples = false; }
+  }
+
+  async function addSamplesOnce() {
     const now = Date.now(), list = [];
     let i = 0;
     for (const [type, name, color, pattern] of Samples[state.owner]) {
@@ -1279,6 +1312,7 @@
   }
   async function backup(scope) {
     toast('バックアップを作成しています…');
+    await Lazy.load('Photo');
     const items = (await DB.all('items')).filter((i) => scope === 'all' || i.owner === scope);
     const looks = (await DB.all('looks')).filter((l) => scope === 'all' || l.owner === scope);
     const outItems = [];
@@ -1341,6 +1375,7 @@
     let data;
     try { data = JSON.parse(await file.text()); } catch { toast('ファイルを読み込めませんでした'); return; }
     if (data?.app !== 'closet' || !Array.isArray(data.items)) { toast('このアプリのバックアップではありません'); return; }
+    await Lazy.load('Photo'); // 部品がないまま進むと、写真がすべて壊れていると扱ってしまうため、先に読み込む
     const ok = await confirmDialog(describeBackup(data), '取り込む');
     if (!ok) return;
     const result = { him: { added: 0, updated: 0, looks: 0 }, her: { added: 0, updated: 0, looks: 0 }, skipped: 0, noPhoto: 0, kept: 0, skippedLooks: 0 };
@@ -1437,13 +1472,16 @@
     state.looks = looks;
     for (const key of [...state.urls.keys()]) { URL.revokeObjectURL(state.urls.get(key)); state.urls.delete(key); }
     Pic.clear();
-    migratePhotos(owner).catch((err) => { console.warn(err); toast(`切り抜きを保存できませんでした。${storageHint(err)}`); });
+    migratePhotos(owner).catch((err) => { console.warn(err); toast(err?.code === 'load' ? err.message : `切り抜きを保存できませんでした。${storageHint(err)}`); });
   }
 
   // 以前の版で登録した写真から、切り抜きと生地を作る(色は変えない)
   async function migratePhotos(owner) {
-    const todo = state.items.filter((i) => i.photo && !i.analyzed);
-    if (!todo.length) return;
+    const waiting = () => state.items.filter((i) => i.photo && !i.analyzed);
+    if (!waiting().length) return;
+    await Lazy.load('Photo'); // 読み込めないときは「処理ずみ」にせず、次の起動でやり直す
+    if (state.owner !== owner) return;
+    const todo = waiting();
     toast('登録済みの写真を切り抜いています…');
     for (const it of todo) {
       let result = { analyzed: 1, cutoutOK: false };
@@ -1563,7 +1601,7 @@
         await startMake(list);
         break;
       }
-      case 'make-stop': Make3D.stop(); break;
+      case 'make-stop': window.Make3D?.stop(); break;
       case 'make-one': await startMake([byId(draft.id)]); break;
       case 'make-fix': {
         const note = $('#fix-note').value.trim(), it = byId(draft.id);
@@ -1773,7 +1811,7 @@
     state.artMode = await DB.getMeta('artMode', null);
     state.artMode2 = await DB.getMeta('artMode2', null);
     await loadSpecs();
-    await Make3D.init();
+    await initMake();
     const saved = await DB.getMeta('profiles', null);
     if (saved) state.profiles = { him: { ...DEFAULT_PROFILES.him, ...saved.him }, her: { ...DEFAULT_PROFILES.her, ...saved.her } };
     await loadOwner();
@@ -1789,7 +1827,13 @@
     await loadWeather(false);
     refreshProposal();
     if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
-    if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
+    if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+      // 画面が出たあとで、圏外でも使う部品を保存してもらう。Service Worker が入れ替わったときも頼み直す
+      const keepOffline = () => navigator.serviceWorker.controller?.postMessage({ type: 'cache', urls: Lazy.offlineFiles() });
+      navigator.serviceWorker.addEventListener('controllerchange', keepOffline);
+      keepOffline();
+      navigator.serviceWorker.register('sw.js').catch(() => {});
+    }
   }
   start().catch((err) => {
     console.error(err);
