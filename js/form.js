@@ -207,6 +207,7 @@
       const untouched = !draft.edit || (draft.edit.rotate === 0 && !draft.edit.flip && !draft.edit.crop);
       const edit = untouched ? { ...NO_EDIT, rotate: r.rotate } : draft.edit;
       const { color, ...composed } = await Photo.compose(draft.photo, { edit, mask: r.mask });
+      if (draft?.id !== id) return;
       Object.assign(draft, composed, { mask: r.mask, edit, cutoutLevel: 'ai', analyzed: 1 });
       const values = AiMap.toFormValues(r.ranks);
       draft.ai = { version: 1, method: 'ai', typeTop: values.typeTop, confident: values.confident };
@@ -242,19 +243,25 @@
         await Promise.all([Lazy.load('AiMap'), Ai.load()]);
         if (draft?.id !== id) return;
         const img = await Photo.transform(draft.photo, r.edit, 1000);
-        const ranks = await Ai.classify(await Photo.toBlob(img, 'image/jpeg', 0.9));
+        const jpeg = await Photo.toBlob(img, 'image/jpeg', 0.9);
+        if (draft?.id !== id) return;
+        const ranks = await Ai.classify(jpeg);
         if (draft?.id !== id) return;
         const values = AiMap.toFormValues(ranks);
         Object.assign(draft, mergeTypeDefaults(draft, values));
         draft.ai = { ...(draft.ai || {}), version: 1, method: 'ai', typeTop: values.typeTop, confident: values.confident };
         draft.unsure = CHECK_FIELDS.filter((f) => !values.confident[f] && !draft.touched.includes(f));
-      } catch (err) { console.warn(err); }
+      } catch (err) {
+        console.warn(err);
+        if (draft?.id !== id) return;
+      }
     }
     draft.notice = { text: '画像を修正しました' };
     openItemForm(draft);
   }
 
   async function undoRotate() {
+    if (!draft?.photo) return;
     const id = draft.id;
     const edit = { ...draft.edit, rotate: 0 };
     const { color, ...composed } = await Photo.compose(draft.photo, { edit, mask: draft.mask });
@@ -279,6 +286,7 @@
     item.resting = $('#f-rest').checked;
     const fabric = $('#f-fabric');
     if (fabric) item.useTexture = fabric.checked;
+    item.updatedAt = Date.now(); // 復元のとき、新しい方を残すための目印
     const isNew = item.isNew;
     delete item.isNew;
     delete item.colorTouched;

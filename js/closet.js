@@ -58,7 +58,7 @@
     for (const [type, name, color, pattern] of Samples[state.owner]) {
       const t = typeById[type];
       const item = {
-        id: uid(), owner: state.owner, createdAt: now - i++, type, name, color, colorName: nearestColorName(color),
+        id: uid(), owner: state.owner, createdAt: now - i++, updatedAt: now, type, name, color, colorName: nearestColorName(color),
         pattern: pattern || t.pattern || 'plain', warmth: t.warmth, styles: [...t.styles], rainOK: !!t.rainOK, resting: false,
         photo: null, thumb: null, sample: true,
       };

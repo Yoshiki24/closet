@@ -1,8 +1,8 @@
 // アプリ本体だけをキャッシュする(写真や記録は IndexedDB、天気は常に通信)
-const CACHE = 'closet-v9';
+const CACHE = 'closet-v10';
 // インストール時に保存するのは、初めの画面に要るものだけ(index.html の script とそろえる)
 const ASSETS = ['./', 'index.html', 'style.css', 'manifest.webmanifest', 'icon.svg', 'icon-192.png',
-  'js/lazy.js', 'js/catalog.js', 'js/recommend.js', 'js/figure.js', 'js/collage.js', 'js/db.js', 'js/spec3d.js', 'js/store3d.js', 'js/pic.js',
+  'js/lazy.js', 'js/catalog.js', 'js/recommend.js', 'js/figure.js', 'js/collage.js', 'js/db.js', 'js/data-rules.js', 'js/spec3d.js', 'js/store3d.js', 'js/pic.js',
   'js/ai-policy.js', 'js/ai-cache.js', 'js/ai.js', 'js/weather.js',
   'js/state.js', 'js/ui.js', 'js/item.js', 'js/log.js', 'js/propose.js', 'js/ai-run.js', 'js/stage.js', 'js/make-ui.js',
   'js/today.js', 'js/form.js', 'js/intake.js', 'js/closet.js', 'js/settings.js', 'js/owner.js', 'js/backup.js',

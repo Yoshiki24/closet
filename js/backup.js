@@ -1,5 +1,5 @@
 // バックアップの保存と復元(取り込む内容の検証を含む)
-// 先に読み込むもの: catalog.js, db.js, store3d.js, lazy.js, state.js, ui.js, propose.js, make-ui.js, owner.js
+// 先に読み込むもの: catalog.js, db.js, data-rules.js, store3d.js, lazy.js, state.js, ui.js, propose.js, make-ui.js, owner.js
 // 後で読み込むもの(動くときに App.名前 で呼ぶ): app.js の render
 (function (App) {
   const { STYLES, PATTERNS, MOODS, typeById, nearestColorName } = Catalog;
@@ -68,21 +68,23 @@
     return out;
   }
 
+  const itemOK = (raw) => OWNER_OK(raw?.owner) && !!typeById[raw.type] && typeof raw.id === 'string';
+
   async function restore(file) {
     let data;
     try { data = JSON.parse(await file.text()); } catch { toast('ファイルを読み込めませんでした'); return; }
     if (data?.app !== 'closet' || !Array.isArray(data.items)) { toast('このアプリのバックアップではありません'); return; }
     await Lazy.load('Photo'); // 部品がないまま進むと、写真がすべて壊れていると扱ってしまうため、先に読み込む
-    const ok = await confirmDialog(describeBackup(data), '取り込む');
+    const ok = await confirmDialog(describeBackup(data, await DB.all('items')), '取り込む');
     if (!ok) return;
-    const result = { him: { added: 0, updated: 0, looks: 0 }, her: { added: 0, updated: 0, looks: 0 }, skipped: 0, noPhoto: 0, kept: 0, skippedLooks: 0 };
+    const result = { him: { added: 0, updated: 0, looks: 0 }, her: { added: 0, updated: 0, looks: 0 }, skipped: 0, noPhoto: 0, kept: 0, newer: 0, skippedLooks: 0, profiles: [] };
     const read = [], items = [], looks = [];
     for (const raw of data.items) {
-      if (!OWNER_OK(raw?.owner) || !typeById[raw.type] || typeof raw.id !== 'string') { result.skipped++; continue; }
+      if (!itemOK(raw)) { result.skipped++; continue; }
       try {
         const images = await readImages(raw);
         read.push({ readable: !!images, item: {
-          id: raw.id, owner: raw.owner, createdAt: Number(raw.createdAt) || Date.now(), type: raw.type,
+          id: raw.id, owner: raw.owner, createdAt: Number(raw.createdAt) || Date.now(), updatedAt: DataRules.stamp(raw.updatedAt), type: raw.type,
           name: String(raw.name || '').slice(0, 40), color: safeColor(raw.color), colorName: nearestColorName(safeColor(raw.color)),
           pattern: PATTERNS.some((p) => p.id === raw.pattern) ? raw.pattern : 'plain',
           warmth: Math.min(5, Math.max(0, Number(raw.warmth) || 0)),
@@ -107,20 +109,29 @@
         weather: raw.weather ? { tMax: Number(raw.weather.tMax) || 0, tMin: Number(raw.weather.tMin) || 0, kind: ['sun', 'cloud', 'rain', 'snow'].includes(raw.weather.kind) ? raw.weather.kind : 'none' } : null,
       });
     }
+    let profiles = state.profiles;
     try {
-      const existing = new Map((await DB.all('items')).map((i) => [i.id, i]));
-      for (const { item, readable } of read) {
-        const old = existing.get(item.id);
-        if (!readable && !old) { result.noPhoto++; continue; }
-        if (!readable) { for (const f of IMAGE_INFO) item[f] = old[f]; result.kept++; }
-        result[item.owner][old ? 'updated' : 'added']++;
-        items.push(item);
-      }
-      await DB.putAll({ items, looks });
+      // 新旧の判定・服・記録・設定を1つのトランザクションにまとめる。失敗したら、どれも変わらない
+      await DB.merge((now) => {
+        const existing = new Map(now.items.map((i) => [i.id, i]));
+        for (const { item, readable } of read) {
+          const old = existing.get(item.id);
+          if (DataRules.decide(old, item) === 'keep') { result.newer++; continue; }
+          if (!readable && !old) { result.noPhoto++; continue; }
+          if (!readable) { for (const f of IMAGE_INFO) item[f] = old[f]; result.kept++; }
+          result[item.owner][old ? 'updated' : 'added']++;
+          items.push(item);
+        }
+        const before = DataRules.mergeProfiles(state.profiles, now.profiles || {});
+        profiles = DataRules.mergeProfiles(before, DataRules.readProfiles(data));
+        result.profiles = profileChanges(before, profiles);
+        return { items, looks, meta: result.profiles.length ? [{ key: 'profiles', value: profiles }] : [] };
+      });
     } catch (err) {
-      await storageFailed(err, '取り込めませんでした', '服と記録は、取り込む前のまま変わっていません。');
+      await storageFailed(err, '取り込めませんでした', '服・記録・設定は、取り込む前のまま変わっていません。');
       return;
     }
+    state.profiles = profiles;
     await putSpecs(data.specs3d).catch((err) => console.warn(err)); // 3Dの取り込みに失敗しても、服は取り込めている
     try {
       await loadOwner();
@@ -129,8 +140,17 @@
     } finally { await showImportResult(result); }
   }
 
-  // 取り込む前の確認: だれの分か、いつ保存したか、何点あるか
-  function describeBackup(data) {
+  // 名前と暑がり・寒がりの設定が、どう変わるか
+  function profileChanges(before, after) {
+    const level = (v) => (v > 0 ? `寒がり${v}` : v < 0 ? `暑がり${-v}` : '標準');
+    return ['him', 'her'].flatMap((o) => [
+      before[o].name !== after[o].name ? `名前「${before[o].name}」→「${after[o].name}」` : '',
+      before[o].adjust !== after[o].adjust ? `${after[o].name}の体感 ${level(before[o].adjust)}→${level(after[o].adjust)}` : '',
+    ]).filter(Boolean);
+  }
+
+  // 取り込む前の確認: だれの分か、いつ保存したか、何点あるか、今の服(current)の何点が置き換わるか
+  function describeBackup(data, current) {
     const who = data.scope === 'him' || data.scope === 'her' ? `${state.profiles[data.scope].name}の分` : data.scope === 'all' ? '2人分' : 'バックアップ';
     const d = new Date(data.exportedAt || '');
     const when = Number.isNaN(d.getTime()) ? '' : `(${d.getMonth() + 1}/${d.getDate()}に保存)`;
@@ -140,7 +160,13 @@
       const ls = looks.filter((l) => l?.owner === o).length;
       return items || ls ? `${state.profiles[o].name}: 服${items}点・記録${ls}件` : '';
     }).filter(Boolean);
-    return `${who}${when}を取り込みます。${lines.join(' / ')}。同じ服は、ファイルの内容で上書きされます。`;
+    const existing = new Map(current.map((i) => [i.id, i])), n = { add: 0, replace: 0, keep: 0, unknown: 0 };
+    for (const raw of data.items) if (itemOK(raw)) n[DataRules.decide(existing.get(raw.id), raw)]++;
+    const unknown = n.unknown ? `(うち${n.unknown}点は更新日時がなく、どちらが新しいか分かりません)` : '';
+    const same = n.replace + n.unknown + n.keep
+      ? `登録済みの服のうち、ファイルの内容に置き換わるのは${n.replace + n.unknown}点${unknown}、今の方が新しいか同じため残すのは${n.keep}点です。` : '';
+    const changes = profileChanges(state.profiles, DataRules.mergeProfiles(state.profiles, DataRules.readProfiles(data)));
+    return `${who}${when}を取り込みます。${lines.length ? `${lines.join(' / ')}。` : ''}${same}${changes.length ? `設定も変わります: ${changes.join('、')}。` : ''}`;
   }
 
   function showImportResult(r) {
@@ -152,8 +178,8 @@
         return `<li>${esc(state.profiles[o].name)}: ${parts.join('・')}</li>`;
       };
       const lines = ['him', 'her'].map(line).filter(Boolean).join('') || '<li>取り込める服はありませんでした</li>';
-      const notes = [[r.skipped, '読み込めなかった服', '点'], [r.noPhoto, '画像が壊れていて、取り込まなかった服', '点'], [r.kept, '画像が壊れていて、今の写真を残した服', '点'], [r.skippedLooks, '読み込めなかった記録', '件']];
-      confirmBox.innerHTML = `<p><strong>取り込みました</strong></p><ul class="import-result">${lines}${notes.map(([n, text, unit]) => (n ? `<li class="muted">${text} ${n}${unit}</li>` : '')).join('')}</ul>
+      const notes = [[r.newer, '今の方が新しいか同じため、残した服', '点'], [r.skipped, '読み込めなかった服', '点'], [r.noPhoto, '画像が壊れていて、取り込まなかった服', '点'], [r.kept, '画像が壊れていて、今の写真を残した服', '点'], [r.skippedLooks, '読み込めなかった記録', '件']];
+      confirmBox.innerHTML = `<p><strong>取り込みました</strong></p><ul class="import-result">${lines}${notes.map(([n, text, unit]) => (n ? `<li class="muted">${text} ${n}${unit}</li>` : '')).join('')}${r.profiles.map((t) => `<li>設定: ${esc(t)}</li>`).join('')}</ul>
         <div class="btn-row"><button class="btn primary" type="button">閉じる</button></div>`;
       confirmBox.querySelector('button').addEventListener('click', () => { confirmBox.close(); resolve(); });
       confirmBox.oncancel = () => resolve();

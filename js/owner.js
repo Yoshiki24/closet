@@ -1,5 +1,5 @@
 // 使う人の切り替え・端末の固定と、その人のデータの読み込み
-// 先に読み込むもの: db.js, pic.js, lazy.js, state.js, ui.js, propose.js, form.js
+// 先に読み込むもの: db.js, data-rules.js, pic.js, lazy.js, state.js, ui.js, propose.js, form.js
 // 後で読み込むもの(動くときに App.名前 で呼ぶ): app.js の render
 (function (App) {
   const { state, sheet, toast, storageHint, storageFailed, refreshProposal, closeSheet } = App;
@@ -28,11 +28,11 @@
         const { color, ...rest } = await Photo.reanalyze(it.photo, 'normal');
         result = rest;
       } catch (err) { console.warn(err); }
-      const updated = { ...it, ...result };
-      await DB.put('items', updated);
+      // 変換中の編集・削除を打ち消さないよう、今の行に画像の項目だけを足す。削除ずみなら書かない
+      const updated = await DB.update('items', it.id, (row) => DataRules.applyMigrated(row, it, result));
       if (state.owner !== owner) return;
       const idx = state.items.findIndex((x) => x.id === it.id);
-      if (idx >= 0) state.items[idx] = updated;
+      if (updated && idx >= 0) state.items[idx] = updated;
     }
     refreshProposal();
     App.render();

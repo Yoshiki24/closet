@@ -24,6 +24,10 @@ Node 18以降で動きます（確認はv24）。
 | `collage.test.js` | コラージュの配置計算、HTMLの無害化 |
 | `weather.test.js` | 天気コードの分類と日本語名 |
 | `editor.test.js` | トリミング枠の計算 |
+| `data-rules.test.js` | 服の新旧の判定、復元する設定の検証、古い写真の変換結果の反映 |
+| `db.test.js` | 版の移行、接続の開き直し、読み直してからの書き込み（仮の IndexedDB を使う） |
+| `backup.test.js` | 復元で新しい服を残すこと、設定の取り込み（仮の画面と保存先を使う） |
+| `form.test.js` | AIの切り抜き直し中に別の服を開いたときの扱い（仮の画面とAIを使う） |
 | `helpers/load-browser.js` | `module.exports` のないファイルを仮の `window` / `self` で読み込む補助 |
 
 ## 追加するとき
