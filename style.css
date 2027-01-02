@@ -185,6 +185,8 @@ dialog { color: inherit; }
 
 .toast { position: fixed; left: 50%; bottom: 22px; transform: translate(-50%, 16px); background: var(--ink); color: var(--paper); padding: 9px 18px; border-radius: 3px; font-size: 14px; opacity: 0; transition: opacity .2s var(--ease), transform .2s var(--ease); pointer-events: none; max-width: 90vw; z-index: 20; }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
+.update-bar { position: fixed; left: 50%; bottom: calc(72px + env(safe-area-inset-bottom)); transform: translateX(-50%); display: flex; align-items: center; gap: 12px; width: max-content; max-width: 94vw; padding: 8px 8px 8px 16px; background: var(--card); border: 1px solid var(--line-strong); border-radius: 6px; font-size: 14px; z-index: 15; }
+.update-bar[hidden] { display: none; }
 
 @media (pointer: coarse) {
   .chip, .dates .chip, .add-slots .chip, .cut-levels .chip, .who button, .tabs button, .check, .linklike { min-height: 44px; }

@@ -1,7 +1,7 @@
 // 写真のAIの動かし方(重い端末で止まらないようにする): 準備・状態・止まったときの切り替え
 // 先に読み込むもの: db.js, ai-policy.js, ai.js, state.js
 (function (App) {
-  const { state, confirmBox, esc } = App;
+  const { $, state, confirmBox, esc } = App;
 
   const INFLIGHT = 'closet-ai-inflight'; // 処理中の段階。アプリごと落ちても残るよう localStorage に書く
   const LAST_STOP = 'closet-ai-last-stop';
@@ -9,10 +9,28 @@
   const aiEnv = () => ({ mobile: AiPolicy.isMobile(navigator) });
   const aiModeName = (m) => (m === 'light' ? '軽量' : '高品質');
 
+  const LIMIT_MS = 3000; // 保存先が応答しないときに、画面の操作を待たせる上限
+
+  function within(promise, fallback) {
+    let timer;
+    return Promise.race([promise, new Promise((resolve) => { timer = setTimeout(() => resolve(fallback), LIMIT_MS); })]).finally(() => clearTimeout(timer));
+  }
+
+  // 容量の計算は待たせない。分かったら、設定を開いていれば表示だけを書きかえる
+  function refreshAiSize() {
+    within(Ai.sizeMB(), null).then((mb) => {
+      if (mb === null) return;
+      state.aiSize = mb;
+      const el = $('#ai-size');
+      if (el) el.textContent = mb ? `(${mb}MB)` : '';
+    }).catch((err) => console.warn(err));
+  }
+
   async function refreshAiStatus() {
     Ai.mode = AiPolicy.effectiveMode(state.aiSetting, aiEnv());
-    state.aiStatus = state.aiBlocked ? 'blocked' : await Ai.status();
-    if (state.aiStatus === 'ready') state.aiSize = await Ai.sizeMB().catch(() => 0);
+    const status = state.aiBlocked ? 'blocked' : await within(Ai.status(), state.aiStatus);
+    state.aiStatus = state.aiBlocked ? 'blocked' : status;
+    if (state.aiStatus === 'ready') refreshAiSize();
   }
 
   function readLastStop() {
@@ -63,7 +81,7 @@
   async function prepareAi(onProgress) {
     await Ai.prepare(onProgress);
     state.aiStatus = await Ai.status();
-    state.aiSize = await Ai.sizeMB().catch(() => 0);
+    refreshAiSize();
   }
 
   function askPrepare() {

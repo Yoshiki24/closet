@@ -71,3 +71,40 @@ test('復元: やめた・保存に失敗した・設定が不正なときは、
   assert.deepEqual(bad.written.meta, []);
   assert.deepEqual(bad.state.profiles, START);
 });
+
+async function backup({ items, fail = false }) {
+  const seen = { toasts: [], told: null, file: null };
+  const state = { profiles: structuredClone(START) };
+  globalThis.window = { App: {
+    state, SLOTS: [], localDate: () => '2027-01-02', toast: (m) => seen.toasts.push(m),
+    tell: async (title, lines) => { seen.told = [title, ...lines].join(' '); },
+    saveFile: (data, name) => { if (fail) throw new RangeError('Invalid string length'); seen.file = data; seen.name = name; },
+  } };
+  globalThis.Catalog = require('../js/catalog.js');
+  globalThis.Lazy = { load: async () => {} };
+  globalThis.Photo = { blobToDataURL: async (b) => `data:${b}` };
+  globalThis.DB = { all: async (store) => (store === 'items' ? items : []) };
+  globalThis.Store3D = { all: async () => [] };
+  new Function('window', require('node:fs').readFileSync(require('node:path').join(__dirname, '../js/backup.js'), 'utf8'))(globalThis.window);
+  await globalThis.window.App.backup('all');
+  return seen;
+}
+
+test('バックアップ: 分けて組み立てても形式は同じで、成功は「開始しました」と知らせる', async (t) => {
+  for (const items of [[], [item('a', 1, { photo: 'p' }), item('b', 2)]]) {
+    const r = await backup({ items });
+    const text = await r.file.text(), data = JSON.parse(text);
+    assert.equal(text, JSON.stringify(data));
+    assert.deepEqual(Object.keys(data), ['app', 'version', 'exportedAt', 'scope', 'profiles', 'items', 'looks', 'specs3d']);
+    assert.deepEqual(data.items.map((i) => [i.id, i.photo]), items.map((i) => [i.id, i.photo ? 'data:p' : null]));
+    assert.match(r.toasts.at(-1), new RegExp(`${items.length}点のバックアップの書き出しを開始しました`));
+    assert.equal(r.told, null);
+  }
+});
+
+test('バックアップ: 作成に失敗したら知らせる', async (t) => {
+  t.mock.method(console, 'warn', () => {});
+  const r = await backup({ items: [item('a', 1)], fail: true });
+  assert.match(r.told, /バックアップを作成できませんでした/);
+  assert.equal(r.toasts.some((m) => /開始しました/.test(m)), false);
+});

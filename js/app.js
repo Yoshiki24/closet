@@ -1,5 +1,5 @@
 // 画面の制御: 全体の描画・操作の受け付け・起動
-// 先に読み込むもの: db.js, store3d.js, ai.js, weather.js, lazy.js, state.js, ui.js, item.js, log.js, propose.js, ai-run.js, stage.js, make-ui.js, today.js, form.js, intake.js, closet.js, settings.js, owner.js, backup.js
+// 先に読み込むもの: db.js, store3d.js, ai.js, weather.js, lazy.js, state.js, ui.js, item.js, log.js, propose.js, ai-run.js, stage.js, make-ui.js, today.js, form.js, intake.js, closet.js, settings.js, owner.js, backup.js, pwa.js
 (function (App) {
   const {
     state, app, esc, sheet, $, DEFAULT_PROFILES, DEFAULT_PLACE, guarded, toast, confirmDialog, byId, itemName, forgetUrl, viewLog, storeLook,
@@ -7,7 +7,7 @@
     mountStage, TURN, specOf, openMake, countPicks, startMake, refreshItem3d, export3d, drop3d, import3d, loadSpecs, initMake, viewToday,
     openSwap, applySwap, closeSheet, changeCutLevel, touch, updateForm, onTypeChange, openItemForm, newDraft, undoRotate, editImage, saveDraft,
     nextQueuedOrClose, addPhotos, viewCloset, afterItemsChanged, addSamples, removeSamples, viewSettings, adjustText, switchOwner, changeLock,
-    loadOwner, backup, restore,
+    loadOwner, backup, restore, protectStorage, registerWorker, keepOffline,
   } = App;
 
   // ---- 描画: ヘッダー ----
@@ -276,6 +276,9 @@
 
   // ---- 起動 ----
   async function start() {
+    // 天気や確認画面を待つ間に閉じても済んでいるように、保護の要求とオフライン対応の登録を最初に始める
+    protectStorage();
+    registerWorker();
     state.owner = await DB.getMeta('owner', 'him');
     state.lockOwner = await DB.getMeta('lockOwner', null);
     if (state.lockOwner === 'him' || state.lockOwner === 'her') state.owner = state.lockOwner; else state.lockOwner = null;
@@ -283,7 +286,6 @@
     state.artMode = await DB.getMeta('artMode', null);
     state.artMode2 = await DB.getMeta('artMode2', null);
     await loadSpecs();
-    await initMake();
     const saved = await DB.getMeta('profiles', null);
     if (saved) state.profiles = { him: { ...DEFAULT_PROFILES.him, ...saved.him }, her: { ...DEFAULT_PROFILES.her, ...saved.her } };
     await loadOwner();
@@ -292,20 +294,15 @@
     state.aiBlocked = (await DB.getMeta('aiBlocked', false)) === true;
     state.aiStop = readLastStop();
     state.aiLast = readLastRun();
+    render(); // 最初の画面は、通信や容量の計算を待たずに出す
+    const crashCheck = checkPreviousCrash(); // 前回の印は、操作を受け付ける前に読んで消す
+    keepOffline();
     await refreshAiStatus().catch(() => { state.aiStatus = 'unsupported'; });
-    render();
-    await checkPreviousCrash();
+    await crashCheck;
+    await initMake();
     render();
     await loadWeather(false);
     refreshProposal();
-    if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
-    if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
-      // 画面が出たあとで、圏外でも使う部品を保存してもらう。Service Worker が入れ替わったときも頼み直す
-      const keepOffline = () => navigator.serviceWorker.controller?.postMessage({ type: 'cache', urls: Lazy.offlineFiles() });
-      navigator.serviceWorker.addEventListener('controllerchange', keepOffline);
-      keepOffline();
-      navigator.serviceWorker.register('sw.js').catch(() => {});
-    }
   }
   start().catch((err) => {
     console.error(err);

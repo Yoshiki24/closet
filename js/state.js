@@ -34,6 +34,7 @@
     category: 'all', logMode: 'worn', urls: new Map(), queue: [], moods: {}, artMode: null, artMode2: null, look3d: 0, no3d: false, specs: new Map(),
     lockOwner: null, // この端末を使う人を固定するとき 'him' / 'her'
     aiStatus: 'none', aiAsked: false, aiSetting: 'auto', aiBlocked: false, aiLightFailures: 0, aiLast: null, aiStop: null, aiProgress: null, procToken: 0, prefetch: null,
+    storageProtection: 'unknown', // 'protected' / 'unprotected' / 'unknown'(ブラウザが対応していない)
   };
 
   root.App = { $, app, sheet, confirmBox, toastEl, esc, uid, safeColor, localDate, fmtDate, NO_EDIT, DEFAULT_PLACE, DEFAULT_PROFILES, SLOTS, state };

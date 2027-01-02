@@ -46,7 +46,9 @@
   // Transformers.js の env.customCache に渡す(Web の Cache と同じ match / put を持つ)
   const cache = {
     async match(key) {
-      const v = await run('readonly', (s) => s.get(String(key)));
+      let v = await run('readonly', (s) => s.get(String(key)));
+      const old = !v && root.AiPolicy.legacyKey(String(key));
+      if (old) v = await run('readonly', (s) => s.get(old));
       if (!v) return undefined;
       return new Response(inParts(v.blob), { headers: { 'content-type': v.type || 'application/octet-stream', 'content-length': String(v.blob.size) } });
     },
@@ -65,7 +67,7 @@
   async function status(mode = 'high') {
     if (typeof indexedDB === 'undefined' || typeof WebAssembly === 'undefined') return 'unsupported';
     const list = (await keys()).map(String);
-    return root.AiPolicy.requiredFiles(mode).every(([repo, file]) => list.some((k) => k.includes(repo) && k.endsWith(file))) ? 'ready' : 'none';
+    return root.AiPolicy.requiredFiles(mode).every(([repo, file]) => list.some((k) => root.AiPolicy.isCurrentFile(k, repo, file))) ? 'ready' : 'none';
   }
 
   // 使わないモードの切り抜きモデルを消して、端末の容量を空ける

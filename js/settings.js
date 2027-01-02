@@ -1,5 +1,6 @@
 // 「設定」の画面
 // 先に読み込むもの: ai-policy.js, ai.js, state.js, ui.js, ai-run.js
+// 後で読み込むもの(動くときに App.名前 で呼ぶ): pwa.js の storageNoteHTML
 (function (App) {
   const { state, esc, progressBar, aiEnv, aiModeName } = App;
 
@@ -30,6 +31,7 @@
       ${aiSettingsHTML()}
       <section class="card"><h2>バックアップ</h2>
         <p class="small muted" style="margin:0 0 10px">写真と記録はこのブラウザの中だけに保存され、外部には送りません。ブラウザのデータを消すと失われるので、ときどき保存してください。別の端末へ移すときにも使えます。</p>
+        ${App.storageNoteHTML()}
         <div class="btn-row">
           <button class="btn" data-act="backup" data-id="${o}">${esc(p[o].name)}の分を保存</button>
           ${state.lockOwner ? '' : '<button class="btn" data-act="backup" data-id="all">2人分を保存</button>'}
@@ -55,7 +57,7 @@
       body = `<p class="small" style="margin:0 0 10px">この端末では、AIの処理が続けて止まったため、AIを止めています。写真は簡易の切り抜きで登録します。</p>
         <button class="btn" data-act="ai-unblock">もう一度試す</button>`;
     } else if (st === 'ready') {
-      body = `<p class="small" style="margin:0 0 10px">準備済み${state.aiSize ? `(${state.aiSize}MB)` : ''}。写真の向き・背景の切り抜き・種類などの判別を、この端末の中で行います。</p>
+      body = `<p class="small" style="margin:0 0 10px">準備済み<span id="ai-size">${state.aiSize ? `(${state.aiSize}MB)` : ''}</span>。写真の向き・背景の切り抜き・種類などの判別を、この端末の中で行います。</p>
         <button class="btn danger" data-act="ai-remove">AIを削除</button>`;
     } else if (st === 'unsupported') {
       body = '<p class="small muted" style="margin:0">このブラウザでは使えません。簡易の切り抜きと手での入力で登録できます。</p>';

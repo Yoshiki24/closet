@@ -11,7 +11,8 @@
   let loading = null;
   let labels = null;
 
-  // ORT の補助ファイルの置き場所。同梱の wasm があればそれを使い、なければ(公開版・file://)jsDelivr の同じ版を使う
+  // ORT の補助ファイルの置き場所。プログラム(.mjs)は同梱版を使い、wasm は同梱があればそれを、なければ jsDelivr の同じ版を使う。
+  // file:// では同梱の .mjs を読み込めないため、両方とも jsDelivr を使う
   async function configure() {
     const env = T().env;
     env.allowLocalModels = false;
@@ -21,11 +22,13 @@
     const loc = root.location;
     const cdn = `https://cdn.jsdelivr.net/npm/onnxruntime-web@${ORT_VERSION}/dist/`;
     const local = new URL(loc.pathname.includes('/js/') ? '../vendor/transformers/' : 'vendor/transformers/', loc.href).href;
-    let useLocal = false;
-    if (loc.protocol !== 'file:') {
-      try { useLocal = (await fetch(`${local}ort-wasm-simd-threaded.asyncify.wasm`, { method: 'HEAD' })).ok; } catch {}
-    }
-    env.backends.onnx.wasm.wasmPaths = useLocal ? local : cdn;
+    // パスを個別に指定すると、ライブラリが実行部品をモデルの保存先にも写そうとするので止める(更新後に古い .mjs が残らないように)
+    env.useWasmCache = false;
+    if (loc.protocol === 'file:') { env.backends.onnx.wasm.wasmPaths = cdn; return; }
+    const wasm = 'ort-wasm-simd-threaded.asyncify.wasm';
+    let hasLocalWasm = false;
+    try { hasLocalWasm = (await fetch(`${local}${wasm}`, { method: 'HEAD' })).ok; } catch {}
+    env.backends.onnx.wasm.wasmPaths = { mjs: `${local}ort-wasm-simd-threaded.asyncify.mjs`, wasm: `${hasLocalWasm ? local : cdn}${wasm}` };
   }
 
   async function hasGpu() {
@@ -63,11 +66,13 @@
       await configure();
       const dev = root.AiPolicy.devices(mode, await hasGpu());
       const tf = T();
-      const visionProc = await tf.AutoProcessor.from_pretrained(VISION);
-      const vision = await tf.SiglipVisionModel.from_pretrained(VISION, { dtype: 'q4', device: dev.vision, progress_callback: report });
+      const rev = root.AiPolicy.REVISION;
+      const visionProc = await tf.AutoProcessor.from_pretrained(VISION, { revision: rev[VISION] });
+      const vision = await tf.SiglipVisionModel.from_pretrained(VISION, { revision: rev[VISION], dtype: 'q4', device: dev.vision, progress_callback: report });
       let segProc = null;
       if (mode === 'high') {
         segProc = await tf.AutoProcessor.from_pretrained(SEG.high, {
+          revision: rev[SEG.high],
           config: {
             do_normalize: true, do_pad: false, do_rescale: true, do_resize: true, image_mean: [0.5, 0.5, 0.5],
             feature_extractor_type: 'ImageFeatureExtractor', image_std: [1, 1, 1], resample: 2,
@@ -75,7 +80,7 @@
           },
         });
       }
-      const seg = await tf.AutoModel.from_pretrained(SEG[mode], { dtype: mode === 'high' ? 'q8' : 'fp32', device: dev.seg, progress_callback: report, config: { model_type: 'custom' } });
+      const seg = await tf.AutoModel.from_pretrained(SEG[mode], { revision: rev[SEG[mode]], dtype: mode === 'high' ? 'q8' : 'fp32', device: dev.seg, progress_callback: report, config: { model_type: 'custom' } });
       models = { mode, visionProc, vision, segProc, seg, device: dev };
       await root.AiCache.prune(mode).catch(() => {});
       onProgress(1);

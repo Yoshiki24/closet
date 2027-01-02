@@ -15,6 +15,7 @@
 <dialog id="sheet" class="sheet" aria-labelledby="sheet-title"></dialog>
 <dialog id="confirm" class="confirm"></dialog>
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
+<div id="update-bar" class="update-bar" role="status" hidden><span>アプリの新しい版があります</span><button class="btn" type="button">再読み込み</button></div>
 <input id="file-camera" type="file" accept="image/*" capture="environment" hidden>
 <input id="file-library" type="file" accept="image/*" multiple hidden>
 <input id="file-backup" type="file" accept="application/json,.json" hidden>
@@ -51,6 +52,7 @@
 <script src="js/settings.js"></script>
 <script src="js/owner.js"></script>
 <script src="js/backup.js"></script>
+<script src="js/pwa.js"></script>
 <!-- 3. 起動: ほかがすべてそろってから動かすので、必ず最後 -->
 <script src="js/app.js"></script>
 </body>

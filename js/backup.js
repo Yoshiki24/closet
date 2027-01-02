@@ -4,11 +4,28 @@
 (function (App) {
   const { STYLES, PATTERNS, MOODS, typeById, nearestColorName } = Catalog;
   const {
-    state, localDate, safeColor, SLOTS, esc, confirmBox, toast, confirmDialog, storageFailed, refreshProposal, saveFile, putSpecs, loadOwner,
+    state, localDate, safeColor, SLOTS, esc, confirmBox, toast, confirmDialog, tell, storageFailed, refreshProposal, saveFile, putSpecs, loadOwner,
   } = App;
+
+  // 全体を1つの文字列にせず、服1点ずつ Blob にして組み立てる(中身は JSON.stringify(data) と同じ)
+  function jsonBlob(head, items, tail) {
+    const open = JSON.stringify(head).slice(0, -1), close = JSON.stringify(tail).slice(1);
+    return new Blob([`${open},"items":[`, ...items, `],${close}`], { type: 'application/json' });
+  }
 
   async function backup(scope) {
     toast('バックアップを作成しています…');
+    try {
+      const n = await writeBackup(scope);
+      toast(`${n}点のバックアップの書き出しを開始しました`);
+    } catch (err) {
+      if (err?.code === 'load') throw err; // 部品を読み込めないときの知らせは共通のもの
+      console.warn(err);
+      await tell('バックアップを作成できませんでした', ['ファイルは保存されていません。', '端末のメモリや空き容量が足りない可能性があります。ほかのアプリを閉じるか、1人分ずつ保存して、もう一度お試しください。']);
+    }
+  }
+
+  async function writeBackup(scope) {
     await Lazy.load('Photo');
     const items = (await DB.all('items')).filter((i) => scope === 'all' || i.owner === scope);
     const looks = (await DB.all('looks')).filter((l) => scope === 'all' || l.owner === scope);
@@ -20,11 +37,12 @@
       copy.cutout = it.cutout ? await Photo.blobToDataURL(it.cutout) : null;
       copy.texture = it.texture ? await Photo.blobToDataURL(it.texture) : null;
       copy.mask = it.mask ? await Photo.blobToDataURL(it.mask) : null;
-      outItems.push(copy);
+      outItems.push(new Blob([outItems.length ? ',' : '', JSON.stringify(copy)]));
     }
     const ids = new Set(items.map((i) => i.id)), specs3d = (await Store3D.all('specs')).filter((r) => ids.has(r.id));
-    saveFile({ app: 'closet', version: 1, exportedAt: new Date().toISOString(), scope, profiles: state.profiles, items: outItems, looks, specs3d }, `closet-${scope === 'all' ? 'all' : scope}-${localDate()}.json`);
-    toast(`${outItems.length}点をバックアップしました`);
+    const file = jsonBlob({ app: 'closet', version: 1, exportedAt: new Date().toISOString(), scope, profiles: state.profiles }, outItems, { looks, specs3d });
+    saveFile(file, `closet-${scope === 'all' ? 'all' : scope}-${localDate()}.json`);
+    return outItems.length;
   }
 
   const OWNER_OK = (o) => o === 'him' || o === 'her';

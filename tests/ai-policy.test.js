@@ -31,3 +31,16 @@ test('parseInflight: 正しい記録だけを読み、壊れた値は null', () 
     assert.equal(P.parseInflight(bad), null, String(bad));
   }
 });
+
+test('モデルの版: すべて固定し、以前の main で保存した分も同じ版なら使う', () => {
+  const P = require('../js/ai-policy.js');
+  for (const [repo, file] of [...P.requiredFiles('light'), ...P.requiredFiles('high')]) {
+    assert.match(P.REVISION[repo], /^[0-9a-f]{40}$/);
+    const url = (rev) => `https://huggingface.co/${repo}/resolve/${rev}/${file}`;
+    assert.equal(P.legacyKey(url(P.REVISION[repo])), url('main'));
+    assert.ok(P.isCurrentFile(url(P.REVISION[repo]), repo, file));
+    assert.ok(P.isCurrentFile(url('main'), repo, file));
+    assert.equal(P.isCurrentFile(url('0'.repeat(40)), repo, file), false);
+    assert.equal(P.legacyKey(url('0'.repeat(40))), null);
+  }
+});
